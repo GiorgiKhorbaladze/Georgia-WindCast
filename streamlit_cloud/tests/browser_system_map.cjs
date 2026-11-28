@@ -169,18 +169,22 @@ async function exercise(browser, dimensions, english, fallback) {
         return {
           difference: inspect([{...sample, residual: 16.968126}]),
           missing: inspect([sample]),
+          legacy: inspect([{...sample, semantics: 'legacy', residual: 16.968126}]),
           empty: inspect([]),
         };
       } finally { render(original); }
     });
     assert.equal(scenarios.difference.closure, differenceLabel + ' · +16.97 MW');
-    assert.match(scenarios.difference.note, /Arithmetic comparison only/);
+    assert.match(scenarios.difference.note, /Arithmetic comparison of the raw published figures only/);
+    assert.match(scenarios.difference.note, /as shown on GSE's website/);  // Issue #74 method note
+    assert.match(scenarios.legacy.note, /before the GSE website method was adopted/);
     assert.equal(scenarios.missing.state, 'stale');
     assert.equal(scenarios.missing.wind, '0');
     assert(scenarios.missing.provisional);
     assert.equal(scenarios.missing.imports, '-');
     assert.equal(scenarios.missing.closure, 'Balance check unavailable');
-    assert.equal(scenarios.missing.note, null);
+    assert.match(scenarios.missing.note, /as shown on GSE's website/);
+    assert.doesNotMatch(scenarios.missing.note, /Arithmetic/);
     assert.equal(scenarios.empty.state, 'unavailable');
     assert.equal(scenarios.empty.wind, '-');
     assert(scenarios.empty.playbackDisabled);

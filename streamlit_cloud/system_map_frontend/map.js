@@ -8,8 +8,11 @@ const words = {
     historical: "Historical playback", recent: "Recent source period", unconfirmed: "Quality unconfirmed",
     stale: "Stale reading", unavailable: "Unavailable", trend: "24 h wind trend", source: "GSE source time",
     retrieved: "Retrieved", balance: "National balance", closure: "Difference between published balance figures",
-    closureFormula: "Generation + imports − exports − consumption",
-    closureNote: "Arithmetic comparison only. Measuring grid imbalance requires separate system data.",
+    closureFormula: "Generation + tie-line net flow (individual lines) − XML total consumption",
+    closureNote: "Arithmetic comparison of the raw published figures only. Measuring grid imbalance requires separate system data.",
+    method: "Consumption, imports and exports as shown on GSE's website: consumption = generation + imports − exports (derived, not the XML total).",
+    legacy: "This period was stored before the GSE website method was adopted; its imports, exports and consumption are not available in that method.",
+    age: "age", min: "min",
     missingClosure: "Balance check unavailable",
     lines: "National gross total. Verified line-level records are unavailable.",
     zoomIn: "Zoom in", zoomOut: "Zoom out", reset: "Reset map", map: "Georgia geographic reference map",
@@ -28,8 +31,11 @@ const words = {
     historical: "ისტორიული ჩანაწერები", recent: "ბოლო პერიოდი", unconfirmed: "ხარისხი დაუდასტურებელია",
     stale: "მოძველებული", unavailable: "მიუწვდომელია", trend: "ქარი · 24 სთ", source: "GSE-ის წყაროს დრო",
     retrieved: "მიღების დრო", balance: "ეროვნული ბალანსი", closure: "გამოქვეყნებული მაჩვენებლების შეუსაბამობა",
-    closureFormula: "გენერაცია + იმპორტი − ექსპორტი − მოხმარება",
-    closureNote: "ეს არითმეტიკული შედარებაა. სისტემის ფიზიკური დისბალანსის დასადგენად ცალკე გაზომვებია საჭირო.",
+    closureFormula: "გენერაცია + სახელმწიფოთაშორისი ხაზების წმინდა ნაკადი (ცალკეული ხაზებით) − XML-ის ჯამური მოხმარება",
+    closureNote: "ეს მხოლოდ გამოქვეყნებული საწყისი მაჩვენებლების არითმეტიკული შედარებაა. სისტემის ფიზიკური დისბალანსის დასადგენად ცალკე გაზომვებია საჭირო.",
+    method: "მოხმარება, იმპორტი და ექსპორტი საქართველოს სახელმწიფო ელექტროსისტემის ვებგვერდის მეთოდითაა: მოხმარება = გენერაცია + იმპორტი − ექსპორტი (გამოთვლილია და XML-ის ჯამურ მოხმარებას არ ემთხვევა).",
+    legacy: "ეს პერიოდი ვებგვერდის ამ მეთოდის დანერგვამდეა შენახული, ამიტომ მისი იმპორტი, ექსპორტი და მოხმარება ამ მეთოდით მიუწვდომელია.",
+    age: "ასაკი", min: "წთ",
     missingClosure: "ბალანსის შემოწმება მიუწვდომელია",
     lines: "ეროვნული ჯამი. ხაზების მიხედვით გადამოწმებული მონაცემები მიუწვდომელია.",
     zoomIn: "გადიდება", zoomOut: "შემცირება", reset: "რუკის აღდგენა", map: "საქართველოს საცნობარო რუკა",
@@ -240,7 +246,9 @@ function readings() {
   el("mode").dataset.status = status;
   text("wind", mw(values.wind));
   el("wind").nextElementSibling.hidden = !Number.isFinite(values.wind);
-  text("source-time", t("source") + " · " + localTime(period?.label));
+  const ageMin = period ? Math.max(0, Math.floor((Date.now() / 1000 - period.time) / 60)) : null;
+  text("source-time", t("source") + " · " + localTime(period?.label) +
+    (ageMin === null || historicalTime !== null ? "" : " · " + t("age") + " " + ageMin + " " + t("min")));
   const windUnconfirmed = Boolean(period && Number.isFinite(values.wind) && !period.wind_confirmed);
   text("wind-quality", t("windUnconfirmed"));
   el("wind-quality").hidden = !windUnconfirmed;
@@ -265,8 +273,9 @@ function readings() {
     el("closure").append(amount);
   }
   el("closure").title = hasBalance ? t("closureFormula") : "";
-  text("closure-note", t("closureNote"));
-  el("closure-note").hidden = !hasBalance;
+  text("closure-note", (period?.semantics === "legacy" ? t("legacy") : t("method")) + " " +
+    (hasBalance ? t("closureNote") : ""));
+  el("closure-note").hidden = !period;
   mixbar(values);
   interchange("imports", "import", period);
   interchange("exports", "export", period);

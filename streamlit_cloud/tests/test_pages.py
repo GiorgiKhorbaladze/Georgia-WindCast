@@ -31,7 +31,7 @@ def durable_two_days(skip_yesterday=0):
     return rows
 
 
-def run(page, lang="ka", durable=None, status=None, archive=None, snapshot=None, timeout=30):
+def run(page, lang="ka", durable=None, status=None, archive=None, snapshot=None, timeout=30, live=None):
     durable = durable or []
     at = AppTest.from_file(APP, default_timeout=timeout)
     patches = [
@@ -40,6 +40,7 @@ def run(page, lang="ka", durable=None, status=None, archive=None, snapshot=None,
         patch("history.HistoryReader.status", return_value=status),
         patch("history.HistoryReader.forecast_archive", return_value=archive or []),
         patch("data.SourceCache.snapshot", return_value=snapshot or dict(history=[], forecast=None, archive=None, errors={}, checked={}, started=NOW)),
+        patch("data.SourceCache.live_gse", return_value=live or dict(balance=[], errors={}, checked={})),  # never the network
     ]
     for p in patches:
         p.start()
@@ -167,28 +168,48 @@ def test_kpi_labels_say_wind_generation_not_consumption():
     assert "დღის პიკი" not in text  # ambiguous (reads as demand peak)
 
 
-def balance_rows():
+def balance_rows(legacy=False):
+    from balance import DISPLAY_SEMANTICS
     from store import BalanceRecord
     start = NOW - timedelta(hours=24)
     out, t, k = [], start, 0
+    display = {} if legacy else dict(import_mw=50.0, export_mw=0.0, consumption_gse_mw=2050.0,
+                                     display_semantics=DISPLAY_SEMANTICS)
     while t <= NOW - timedelta(minutes=3):
-        out.append(BalanceRecord(t, "x", 1500.0, 300.0, 200.0, 0.0, 2000.0, 2050.0, "hydro:SUB", NOW, f"b{k}", "p"))
+        # raw XML consumption deliberately differs (2093) from the GSE-display figure (2050)
+        out.append(BalanceRecord(t, "x", 1500.0, 300.0, 200.0, 0.0, 2000.0, 2093.0, "hydro:SUB", NOW, f"b{k}", "p",
+                                 **display))
         t += timedelta(minutes=3)
         k += 1
     return out
 
 
 @pytest.mark.parametrize("lang", ["ka", "en"])
-def test_balance_page_renders_mix_profiles_and_derived_import(lang):
+def test_balance_page_renders_gse_display_mix_and_profiles(lang):
     rows = balance_rows()
     with patch("history.HistoryReader.balance", side_effect=lambda s, e, n: [r for r in rows if s <= r.period_label_utc <= e]):
         at = run("balance", lang)
     text = page_text(at)
-    assert "2 050" in text and "2 000" in text  # consumption and generation now
-    assert ("იმპორტი (გამოთვლილი)" if lang == "ka" else "import (derived)") in text  # 50 MW derived net import
+    assert "2 050" in text and "2 000" in text  # GSE-display consumption and generation now
+    assert "2 093" not in text  # raw XML consumption is not the headline
+    assert "50.00" in text  # GSE-display import now
+    assert ("ვებგვერდზე" if lang == "ka" else "website") in text
+    assert ("წყაროს პერიოდი" if lang == "ka" else "Source period") in text and "UTC+4" in text
     assert len(at.get("plotly_chart")) >= 4 and at.get("download_button")
     assert ("ქარის წილი მოხმარებაში" if lang == "ka" else "Wind share of consumption") in text
     assert "9.8%" in text  # 200 / 2050 MW
+
+
+@pytest.mark.parametrize("lang", ["ka", "en"])
+def test_balance_page_labels_legacy_rows_without_substitute(lang):
+    """Legacy rows (no XML left): no derived net import, no fixed subtraction, explicit label."""
+    rows = balance_rows(legacy=True)
+    with patch("history.HistoryReader.balance", side_effect=lambda s, e, n: [r for r in rows if s <= r.period_label_utc <= e]):
+        at = run("balance", lang)
+    text = page_text(at)
+    assert ("იმპორტი (გამოთვლილი)" if lang == "ka" else "import (derived)") not in text
+    assert "2 093" not in text and "2 050" not in text
+    assert ("მეთოდის დანერგვამდეა" if lang == "ka" else "before this method was adopted") in text
 
 
 def test_overview_has_separate_balance_chart():
@@ -222,7 +243,8 @@ def test_cached_reader_is_recreated_after_a_code_reload():
 def test_balance_page_shows_import_and_export_separately():
     from store import BalanceRecord
     rows = [BalanceRecord(NOW - timedelta(minutes=3 * k), "x", 1500.0, 300.0, 200.0, 0.0, 2000.0, 2010.0, "q", NOW, f"g{k}",
-                          "gse-balance-03m/2", import_mw=34.71, export_mw=24.71) for k in range(1, 60)]
+                          "gse-balance-03m/3", import_mw=34.71, export_mw=24.71,
+                          consumption_gse_mw=2010.0, display_semantics="gse-site-display/1") for k in range(1, 60)]
     with patch("history.HistoryReader.balance", side_effect=lambda s, e, n: [r for r in rows if s <= r.period_label_utc <= e]):
         at = run("balance", "ka")
     text = page_text(at)

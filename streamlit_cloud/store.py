@@ -115,7 +115,19 @@ BALANCE_COLUMNS_V1 = (
     "period_label_utc", "period_label_local", "hydro_mw", "thermal_mw", "wind_mw", "solar_mw",
     "generation_mw", "consumption_mw", "quality", "retrieved_at_utc", "payload_sha256", "parser_version",
 )
-BALANCE_COLUMNS = BALANCE_COLUMNS_V1[:8] + ("import_mw", "export_mw") + BALANCE_COLUMNS_V1[8:]
+BALANCE_COLUMNS_V2 = BALANCE_COLUMNS_V1[:8] + ("import_mw", "export_mw") + BALANCE_COLUMNS_V1[8:]
+# v3 (Issue #74): column names say which semantics they carry. consumption_xml_mw is the raw XML
+# TOTAL CONSUMPTION; *_gse_display_mw follow GSE's public website (balance.DISPLAY_SEMANTICS), the
+# consumption there being DERIVED; *_lines_mw are the parser /2 line-based gross flows (diagnostic).
+# v1/v2 rows are read unchanged: their import/export are line-based, never relabelled as GSE display.
+BALANCE_COLUMNS = (
+    "period_label_utc", "period_label_local", "hydro_mw", "thermal_mw", "wind_mw", "solar_mw",
+    "generation_mw", "consumption_xml_mw", "import_gse_display_mw", "export_gse_display_mw",
+    "consumption_gse_display_mw", "display_semantics", "import_lines_mw", "export_lines_mw", "ties",
+    "quality", "retrieved_at_utc", "payload_sha256", "parser_version",
+)
+_SOURCE = ("hydro_mw", "thermal_mw", "wind_mw", "solar_mw", "generation_mw")
+_OPTIONAL = ("import_mw", "export_mw", "consumption_gse_mw", "import_lines_mw", "export_lines_mw")
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,32 +139,57 @@ class BalanceRecord:
     wind_mw: float
     solar_mw: float
     generation_mw: float
-    consumption_mw: float
+    consumption_mw: float  # RAW XML TOTAL CONSUMPTION, as published
     quality: str
     retrieved_at_utc: datetime
     payload_sha256: str
     parser_version: str
-    import_mw: float | None = None  # None: stored before gross flows were parsed (v1 rows)
+    import_mw: float | None = None  # GSE website display; None = semantics unavailable (legacy row)
     export_mw: float | None = None
+    consumption_gse_mw: float | None = None  # DERIVED: generation + import - export (GSE website)
+    display_semantics: str = ""  # balance.DISPLAY_SEMANTICS, or "" for legacy rows
+    import_lines_mw: float | None = None  # parser /2 line-based gross flows (diagnostic)
+    export_lines_mw: float | None = None
+    ties: str = ""  # raw tie rows (balance.encode_ties); "" when not stored
+
+    @property
+    def has_display(self) -> bool:
+        return bool(self.display_semantics) and self.import_mw is not None and self.export_mw is not None
 
 
 def balance_day_path(day: date) -> str:
     return f"balance/{day:%Y}/{day:%m}/{day.isoformat()}.csv"
 
 
+def _opt(row: dict, key: str) -> float | None:
+    v = row.get(key)
+    return float(v) if v not in (None, "") else None
+
+
 def parse_balance_csv(text: str) -> list[BalanceRecord]:
     reader = csv.DictReader(io.StringIO(text))
-    if tuple(reader.fieldnames or ()) not in (BALANCE_COLUMNS, BALANCE_COLUMNS_V1):
+    cols = tuple(reader.fieldnames or ())
+    if cols not in (BALANCE_COLUMNS, BALANCE_COLUMNS_V2, BALANCE_COLUMNS_V1):
         raise StoreFormatError(f"unexpected balance columns {reader.fieldnames!r}")
     out = []
     for row in reader:
         try:
-            flows = {k: (float(row[k]) if row.get(k) not in (None, "") else None) for k in ("import_mw", "export_mw")}
+            if cols == BALANCE_COLUMNS:
+                extra = dict(consumption_mw=float(row["consumption_xml_mw"]),
+                             import_mw=_opt(row, "import_gse_display_mw"), export_mw=_opt(row, "export_gse_display_mw"),
+                             consumption_gse_mw=_opt(row, "consumption_gse_display_mw"),
+                             display_semantics=row["display_semantics"], import_lines_mw=_opt(row, "import_lines_mw"),
+                             export_lines_mw=_opt(row, "export_lines_mw"), ties=row["ties"])
+                if extra["display_semantics"] and None in (extra["import_mw"], extra["export_mw"], extra["consumption_gse_mw"]):
+                    raise ValueError("display semantics without display values")
+            else:  # v1/v2: legacy, line-based flows only
+                extra = dict(consumption_mw=float(row["consumption_mw"]),
+                             import_lines_mw=_opt(row, "import_mw"), export_lines_mw=_opt(row, "export_mw"))
             out.append(BalanceRecord(
                 period_label_utc=_ts(row["period_label_utc"]), period_label_local=row["period_label_local"],
-                **{k: float(row[k]) for k in ("hydro_mw", "thermal_mw", "wind_mw", "solar_mw", "generation_mw", "consumption_mw")},
+                **{k: float(row[k]) for k in _SOURCE},
                 quality=row["quality"], retrieved_at_utc=_ts(row["retrieved_at_utc"]),
-                payload_sha256=row["payload_sha256"], parser_version=row["parser_version"], **flows))
+                payload_sha256=row["payload_sha256"], parser_version=row["parser_version"], **extra))
         except (KeyError, ValueError) as exc:
             raise StoreFormatError(f"bad balance row {row!r}: {exc}") from exc
     labels = [r.period_label_utc for r in out]
@@ -162,23 +199,37 @@ def parse_balance_csv(text: str) -> list[BalanceRecord]:
 
 
 def render_balance_csv(records: list[BalanceRecord]) -> str:
+    """Always the current (v3) layout; legacy rows keep empty display columns."""
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=BALANCE_COLUMNS, lineterminator="\n")
     writer.writeheader()
     for r in sorted(records, key=lambda r: r.period_label_utc):
-        row = asdict(r)
-        row["period_label_utc"] = r.period_label_utc.isoformat()
-        row["retrieved_at_utc"] = r.retrieved_at_utc.isoformat()
-        for k in ("hydro_mw", "thermal_mw", "wind_mw", "solar_mw", "generation_mw", "consumption_mw"):
-            row[k] = repr(row[k])
-        for k in ("import_mw", "export_mw"):
-            row[k] = "" if row[k] is None else repr(row[k])
-        writer.writerow(row)
+        f = lambda v: "" if v is None else repr(v)  # noqa: E731
+        writer.writerow({
+            "period_label_utc": r.period_label_utc.isoformat(), "period_label_local": r.period_label_local,
+            **{k: repr(getattr(r, k)) for k in _SOURCE}, "consumption_xml_mw": repr(r.consumption_mw),
+            "import_gse_display_mw": f(r.import_mw), "export_gse_display_mw": f(r.export_mw),
+            "consumption_gse_display_mw": f(r.consumption_gse_mw), "display_semantics": r.display_semantics,
+            "import_lines_mw": f(r.import_lines_mw), "export_lines_mw": f(r.export_lines_mw), "ties": r.ties,
+            "quality": r.quality, "retrieved_at_utc": r.retrieved_at_utc.isoformat(),
+            "payload_sha256": r.payload_sha256, "parser_version": r.parser_version})
     return buf.getvalue()
 
 
+def balance_record(label: datetime, b, retrieved: datetime, digest: str) -> BalanceRecord:
+    """One stored row from a parsed balance.Balance (same payload, same label as the wind record)."""
+    from balance import BALANCE_PARSER_VERSION, DISPLAY_SEMANTICS
+    return BalanceRecord(label, b.period_label_local, b.hydro, b.thermal, b.wind, b.solar, b.generation,
+                         b.consumption, b.quality, retrieved, digest, BALANCE_PARSER_VERSION,
+                         import_mw=b.import_gse, export_mw=b.export_gse, consumption_gse_mw=b.consumption_gse,
+                         display_semantics=DISPLAY_SEMANTICS, import_lines_mw=b.imports, export_lines_mw=b.exports,
+                         ties=b.ties)
+
+
 def merge_balance(existing: list[BalanceRecord], new: BalanceRecord) -> tuple[list[BalanceRecord], bool]:
-    """Upsert by label; returns (records, changed). Same bytes = unchanged; new bytes replace."""
+    """Upsert by label; returns (records, changed). Same bytes and parser = unchanged (idempotent);
+    new bytes or a newer parser replace the row. Replaced rows stay in the data branch's git history;
+    a legacy row is only ever replaced from a genuinely re-fetched payload, never recomputed."""
     by_label = {r.period_label_utc: r for r in existing}
     old = by_label.get(new.period_label_utc)
     if old is not None and old.payload_sha256 == new.payload_sha256 and old.parser_version == new.parser_version:

@@ -16,7 +16,8 @@ from test_pages import NOW, run
 LABEL = NOW - timedelta(minutes=1)
 ROW = BalanceRecord(
     LABEL, "16.11.2026 20:09:00", 100.0, 20.0, -1.0, 0.0, 119.0, 130.0,
-    ";".join(f"{block}:ACT" for block in BLOCKS), NOW, "recorded-digest", "gse-balance-03m/2", 13.0, 2.0,
+    ";".join(f"{block}:ACT" for block in BLOCKS), NOW, "recorded-digest", "gse-balance-03m/3", 13.0, 2.0,
+    consumption_gse_mw=130.0, display_semantics="gse-site-display/1", import_lines_mw=13.0, export_lines_mw=2.0,
 )
 FIXTURES = Path(__file__).resolve().parents[2] / "backend/tests/fixtures/gse"
 
@@ -37,7 +38,8 @@ def test_streamlit_passes_coherent_periods_to_component(lang):
 
 
 def test_missing_and_stale_data():
-    old = replace(ROW, period_label_utc=LABEL - timedelta(hours=1), import_mw=None, export_mw=float("nan"))
+    old = replace(ROW, period_label_utc=LABEL - timedelta(hours=1), import_mw=None, export_mw=float("nan"),
+                  import_lines_mw=None, export_lines_mw=None)
     period, = period_payload([old], NOW, False)
     assert period["status"] == "stale" and period["residual"] is None
     assert period["values"]["import"] is None and period["values"]["export"] is None
@@ -96,16 +98,21 @@ def test_audited_1712_period_preserves_all_eight_values_and_signed_difference():
         ROW, period_label_utc=label, period_label_local="20.11.2026 17:12:00",
         retrieved_at_utc=label + timedelta(minutes=3, seconds=34),
         hydro_mw=1602.259766, thermal_mw=424.108429, wind_mw=-0.071, solar_mw=8.629999,
-        generation_mw=2034.683594, consumption_mw=2025.301025, import_mw=18.299999,
-        export_mw=10.714442, quality="hydro:NRE;thermal:SUB;wind:ACT;solar:SUB;generation:NRE;consumption:NRE",
+        generation_mw=2034.683594, consumption_mw=2025.301025, import_mw=None, export_mw=None,
+        consumption_gse_mw=None, display_semantics="", import_lines_mw=18.299999,
+        export_lines_mw=10.714442, quality="hydro:NRE;thermal:SUB;wind:ACT;solar:SUB;generation:NRE;consumption:NRE",
     )
     period, = period_payload([row], label + timedelta(minutes=4), False)
     assert period["label"] == "20.11.2026 17:12:00"
     assert period["retrieved"] == "20.11.2026 17:15:34"
     assert period["status"] == "unconfirmed" and period["wind_confirmed"]
+    # Archived v2 aggregate: GSE-display semantics unavailable (no XML left) -> no substitute values
+    assert period["semantics"] == "legacy"
     assert period["values"] == {
-        name: getattr(row, f"{name}_mw") for name in (*BLOCKS, "import", "export")
+        **{name: getattr(row, f"{name}_mw") for name in ("hydro", "thermal", "wind", "solar", "generation")},
+        "consumption": None, "import": None, "export": None,
     }
+    assert period["consumption_xml"] == row.consumption_mw
     assert period["residual"] == pytest.approx(16.968126)
     assert row.hydro_mw + row.thermal_mw + row.wind_mw + row.solar_mw - row.generation_mw == pytest.approx(.243600)
 

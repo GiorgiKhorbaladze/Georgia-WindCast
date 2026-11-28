@@ -18,12 +18,14 @@ import httpx
 
 # Backend first: this directory's app.py (the Streamlit entrypoint) must not shadow backend/app.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
-from app.ingestion.gse_parser import export_file_name, parse_wind_export
+from app.ingestion.gse_parser import GseParseError, export_file_name, parse_wind_export
 from app.ingestion.http_policy import BackoffPolicy, FetchKind, fetch
 from app.ingestion.openmeteo import (
     FORECAST, REANALYSIS, archive_url, forecast_url, meta_url, parse_response, parse_run_time,
 )
 from app.sites import SITES
+from balance import parse_balance  # noqa: E402
+from store import balance_record  # noqa: E402
 
 GSE_BASE = 'https://admin.gse.com.ge/storage/uploads/fact/'
 WEATHER_BASE = 'https://api.open-meteo.com'
@@ -89,6 +91,7 @@ class SourceCache:
         self.failures = {}
         self.errors = {}
         self.requested_labels = {}
+        self.balance = {}  # label -> store.BalanceRecord parsed from the SAME payload as the wind value
 
     def client(self):
         # No User-Agent override by default (same as the production worker); an operator may set
@@ -148,8 +151,18 @@ class SourceCache:
             self.history[label] = dict(time=label, value_mw=reading.value_mw,
                                        quality=reading.quality, retrieved=now, url=url,
                                        sha256=hashlib.sha256(result.body).hexdigest())
+            # Balance from the same bytes: no second fetch. A refusal never blocks the wind value.
+            try:
+                b_label, b = parse_balance(result.body)
+                if b_label != label:
+                    raise GseParseError('balance label mismatch')
+                self.balance[label] = balance_record(label, b, now, self.history[label]['sha256'])
+                self.errors.pop('gse_balance', None)
+            except GseParseError:
+                self.errors['gse_balance'] = 'balance_refused'
         cutoff = now - LIVE_RETENTION
         self.history = {k: v for k, v in self.history.items() if k >= cutoff}
+        self.balance = {k: v for k, v in self.balance.items() if k >= cutoff}
         self.requested_labels = {k: v for k, v in self.requested_labels.items() if k >= cutoff}
 
     def weather(self, client, now):
@@ -180,6 +193,15 @@ class SourceCache:
             if archive is not None and (self.archive is None or archive['retrieved'] > self.archive['retrieved']):
                 self.archive = archive
 
+    def live_gse(self, now=None):
+        """Map/balance refresh: the shared GSE poll only (same 180 s cadence, request budget and
+        backoff as snapshot()); no weather requests. Every session shares this one cache."""
+        now = now or datetime.now(UTC)
+        with self.lock:
+            self.poll('gse', now, timedelta(seconds=180), self.generation)
+            return copy.deepcopy(dict(balance=sorted(self.balance.values(), key=lambda r: r.period_label_utc),
+                                      errors=self.errors, checked=self.checked))
+
     def snapshot(self, now=None, include_archive=False):
         now = now or datetime.now(UTC)
         with self.lock:
@@ -188,6 +210,7 @@ class SourceCache:
             if include_archive:
                 self.poll('era5', now, timedelta(days=1), self.reanalysis)
             return copy.deepcopy(dict(history=sorted(self.history.values(), key=lambda x: x['time']),
+                                      balance=sorted(self.balance.values(), key=lambda r: r.period_label_utc),
                                       forecast=self.forecast, archive=self.archive,
                                       errors=self.errors, checked=self.checked, started=self.started))
 

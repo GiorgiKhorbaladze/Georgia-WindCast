@@ -128,8 +128,13 @@ Field rules:
 - `source_quality`: raw GSE code (ACT, NRE, SUB, BLS, ...). Meaning unpublished: keep for audit, do
   not translate into "verified", "estimated" or similar, and do not show it in the public UI (owner
   decision of 19.11.2026).
-- `flow_mw`: lines when published, else subtotal. This is the rule GSE's own arithmetic follows and
-  the rule the archive already uses for gross import/export.
+- `flow_mw`: lines when published, else subtotal. This is the rule the archive used for gross
+  import/export up to parser `gse-balance-03m/2`.
+  - **Correction (28.11.2026, Issue #74):** an earlier version said GSE's own arithmetic follows this
+    rule. GSE's public website does not. It sums every row of each block and excludes the Russia
+    lines Salkhino, Java and Nakaduli from the import operand only. See
+    `docs/sources/balance-semantics.md`. The headline figures now follow the website method;
+    `flow_mw` remains a diagnostic.
 
 ## 5. Sign convention and reconciliation (evidence)
 

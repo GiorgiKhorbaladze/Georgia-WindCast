@@ -34,6 +34,7 @@ import mwmodel  # noqa: E402
 import windrose as wr  # noqa: E402
 import ramps as rp  # noqa: E402
 import sitemap  # noqa: E402
+import balance_view  # noqa: E402
 import system_snapshot  # noqa: E402
 import ui  # noqa: E402
 import verification as ver  # noqa: E402
@@ -137,7 +138,10 @@ def main():
         if page == 'system_map':
             st.markdown('<style>.block-container {max-width:none; padding-inline:clamp(.45rem, 1.6vw, 1.5rem);}</style>',
                         unsafe_allow_html=True)
-            system_snapshot.render(lang, reader, now)
+            # Shared, bounded GSE poll from the same XML as live wind (no weather requests), so the map
+            # does not wait for the collector's 15-minute schedule (Issue #74).
+            live = None if os.environ.get('WINDCAST_DISABLE_LIVE') == '1' else source_cache().live_gse(now)
+            system_snapshot.render(lang, reader, now, live)
             return
         if page == 'wind_history':  # monthly energy archive; no live sources involved
             wind_history_page.render(lang)
@@ -228,7 +232,7 @@ def overview(lang, data, reader, now):
     generation_chart(lang, rows, pd.Timestamp(now) - pd.Timedelta(hours=24), pd.Timestamp(now), height=280)
 
     st.subheader(tr('bal_last24', lang))
-    brows = reader.balance(now - timedelta(hours=24), now, now)
+    brows = balance_rows(reader, data, now - timedelta(hours=24), now)
     if brows:
         balance_chart(lang, brows, height=320)
         ui.note(tr('bal_intro', lang), ui.tag(tr('gse_tag', lang), 'off'))
@@ -339,22 +343,31 @@ def _fill(hex_color, alpha=0.82):
 
 
 def balance_frame(rows):
-    df = pd.DataFrame([dict(time=r.period_label_utc, hydro=r.hydro_mw, thermal=r.thermal_mw, wind=r.wind_mw, solar=r.solar_mw,
-                            generation=r.generation_mw, consumption=r.consumption_mw,
-                            imports=r.import_mw if r.import_mw is not None else np.nan,
-                            exports=r.export_mw if r.export_mw is not None else np.nan) for r in rows])
-    df['time'] = pd.to_datetime(df['time'], utc=True)
-    df = df.set_index('time').sort_index()
-    df['net'] = df['consumption'] - df['generation']
-    # Gross flows where parsed (as on GSE's website); older rows fall back to the derived net value.
-    df['gross'] = df['imports'].notna()
-    df['imp'] = df['imports'].where(df['gross'], df['net'].clip(lower=0))
-    df['exp'] = df['exports'].where(df['gross'], (-df['net']).clip(lower=0))
-    return df
+    """Common projection (balance_view.frame): headline consumption/import/export follow GSE's
+    website display; legacy rows carry NaN there, never a substitute; raw XML consumption kept."""
+    return balance_view.frame(rows)
+
+
+def balance_rows(reader, data, start, now):
+    """Archive rows merged with the shared live rows by exact source label (archive authoritative)."""
+    live = [] if os.environ.get('WINDCAST_DISABLE_LIVE') == '1' else (data or {}).get('balance', [])
+    return balance_view.merge_live(reader.balance(start, now, now), live)
+
+
+def source_period_note(lang, df, now, failed=False):
+    """Source period (UTC+4) and age from the SOURCE label; retrieval time secondary."""
+    st_ = balance_view.source_state(df, now, failed)
+    if st_['label'] is None:
+        return
+    age = int(st_['age'].total_seconds() // 60)
+    ui.note(tr('bal_source_period', lang, time=local(st_['label'], '%d.%m.%Y %H:%M'), age=max(age, 0),
+               retrieved=local(st_['retrieved'], '%H:%M:%S')),
+            ui.badge(tr(f"bal_state_{st_['state']}", lang), {'recent': 'fresh', 'stale': 'stale'}.get(st_['state'], 'unverified')))
 
 
 def balance_chart(lang, rows, height=360):
     df = balance_frame(rows)
+    df = df[['hydro', 'thermal', 'wind', 'solar', 'consumption', 'imp', 'exp']]
     df = df.reindex(pd.date_range(df.index.min(), df.index.max(), freq='3min'))  # gaps stay empty
     x = [wall(t) for t in df.index]
     fig = go.Figure()
@@ -362,12 +375,11 @@ def balance_chart(lang, rows, height=360):
         fig.add_scatter(x=x, y=df[src], name=tr(f'src_{src}', lang), mode='lines', stackgroup='gen',
                         line=dict(width=1, color=SRC_COLORS[src]), fillcolor=_fill(SRC_COLORS[src]),
                         hovertemplate='%{y:.0f} MW')
-    gross = bool(df['gross'].dropna().iloc[-1]) if df['gross'].notna().any() else False  # label follows the latest data
-    fig.add_scatter(x=x, y=df['imp'], name=tr('src_import' if gross else 'src_import_net', lang), mode='lines', stackgroup='gen',
+    fig.add_scatter(x=x, y=df['imp'], name=tr('src_import', lang), mode='lines', stackgroup='gen',
                     line=dict(width=1, color=SRC_COLORS['import']), fillcolor=_fill(SRC_COLORS['import'], 0.7),
                     hovertemplate='%{y:.0f} MW')
     if (df['exp'] > 0).any():
-        fig.add_scatter(x=x, y=-df['exp'], name=tr('src_export' if gross else 'src_export_net', lang), mode='lines', stackgroup='exp',
+        fig.add_scatter(x=x, y=-df['exp'], name=tr('src_export', lang), mode='lines', stackgroup='exp',
                         line=dict(width=1, color=SRC_COLORS['export']), fillcolor=_fill(SRC_COLORS['export'], 0.7),
                         customdata=df['exp'], hovertemplate='%{customdata:.0f} MW')
     fig.add_scatter(x=x, y=df['consumption'], name=tr('consumption', lang), mode='lines',
@@ -396,30 +408,32 @@ def balance_page(lang, data, reader, now):
     nowt = pd.Timestamp(now)
     span = st.radio(tr('range', lang), ['24h', '48h', '7d', '30d'], horizontal=True)
     start = nowt - {'24h': pd.Timedelta(hours=24), '48h': pd.Timedelta(hours=48), '7d': pd.Timedelta(days=7), '30d': pd.Timedelta(days=30)}[span]
-    rows = reader.balance(start.to_pydatetime(), now, now)
+    rows = balance_rows(reader, data, start.to_pydatetime(), now)
     if not rows:
         st.info(tr('bal_none', lang))
         return
     df = balance_frame(rows)
     last = df.iloc[-1]
-    net = last['net']
+    source_period_note(lang, df, now, bool((data or {}).get('errors', {}).get('gse')))
+    current = balance_view.is_current(df)
     cards = [
-        ui.card(tr('bal_now', lang), ui.fmt(last['consumption'], 0), 'MW', local(df.index[-1], '%d.%m %H:%M'), accent=True),
+        ui.card(tr('bal_now', lang), ui.fmt(last['consumption'], 0) if pd.notna(last['consumption']) else '-', 'MW',
+                local(df.index[-1], '%d.%m %H:%M'), accent=True),
         ui.card(tr('bal_gen_now', lang), ui.fmt(last['generation'], 0), 'MW',
                 ' · '.join(f"{tr(f'src_{k}', lang)} {last[k]:.0f}" for k in STACK_ORDER)),
     ]
-    if last['gross']:
+    if bool(current.iloc[-1]):
         cards += [ui.card(tr('bal_imp_now', lang), ui.fmt(last['imp'], 2), 'MW'),
                   ui.card(tr('bal_exp_now', lang), ui.fmt(last['exp'], 2), 'MW')]
-    else:
-        cards.append(ui.card(tr('bal_net_now', lang), ui.fmt(abs(net), 0), 'MW', tr('bal_net_sub_imp' if net >= 0 else 'bal_net_sub_exp', lang)))
     ui.cards(cards)
     balance_chart(lang, rows)
     ui.note(tr('bal_intro', lang), ui.tag(tr('gse_tag', lang), 'off'))
-    if not df['gross'].all():
-        ui.note(tr('bal_net_old', lang))
+    ui.note(tr('bal_method', lang))
+    if not current.all():
+        ui.note(tr('bal_legacy', lang, n=int((~current).sum()), total=len(df)))
 
-    energy = df[['hydro', 'thermal', 'wind', 'solar', 'generation', 'consumption']].sum() * an.PERIOD_HOURS
+    energy = df[['hydro', 'thermal', 'wind', 'solar', 'generation']].sum() * an.PERIOD_HOURS
+    energy['consumption'] = df.loc[current, 'consumption'].sum() * an.PERIOD_HOURS  # GSE-display periods only
     st.subheader(tr('bal_mix', lang))
     c1, c2 = st.columns([1, 1])
     with c1:
@@ -433,12 +447,13 @@ def balance_page(lang, data, reader, now):
         exp = max(float(df['exp'].sum()) * an.PERIOD_HOURS, 0.0)
         expected = len(an.grid(max(start, df.index.min()), df.index.max()))
         cov = f"{tr('s_complete', lang)}: {pct(len(df) / expected) if expected else '-'} · {len(df)}/{expected}"
+        ccov = f"{tr('s_complete', lang)}: {pct(int(current.sum()) / expected) if expected else '-'} · {int(current.sum())}/{expected}"
         ui.cards([
-            ui.card(tr('consumption', lang), ui.fmt(energy['consumption'], 0), 'MWh', cov),
+            ui.card(tr('consumption', lang), ui.fmt(energy['consumption'], 0), 'MWh', ccov),
             ui.card(tr('generation', lang), ui.fmt(energy['generation'], 0), 'MWh', cov),
-            ui.card(tr('src_import', lang), ui.fmt(imp, 0), 'MWh', f"{tr('src_export', lang)}: {ui.fmt(exp, 0)} MWh"),
+            ui.card(tr('src_import', lang), ui.fmt(imp, 0), 'MWh', f"{tr('src_export', lang)}: {ui.fmt(exp, 0)} MWh · {ccov}"),
         ])
-    renewable_section(lang, df)
+    renewable_section(lang, df[current])
 
     st.subheader(tr('bal_profiles', lang))
     hours = (df.index.tz_convert(TZ) - pd.Timedelta(minutes=3)).hour
@@ -451,7 +466,7 @@ def balance_page(lang, data, reader, now):
     fig.add_scatter(x=prof.index, y=prof['exp'], name=tr('src_export', lang), mode='lines', line=dict(color=SRC_COLORS['export'], width=1.8, dash='dot'))
     fig.add_scatter(x=prof.index, y=prof['consumption'], name=tr('consumption', lang), mode='lines', line=dict(color='#ffffff', width=2.2))
     ui.chart(ui.style(fig, 340, tr('ax_power', lang), tr('hours', lang)).update_xaxes(dtick=3, range=[-0.5, 23.5]))
-    out = df.reset_index().rename(columns={'index': 'period_label_utc', 'time': 'period_label_utc'})
+    out = balance_view.csv_frame(df)
     st.download_button(tr('download', lang), out.to_csv(index=False), 'windcast_gse_balance.csv', 'text/csv')
 
 

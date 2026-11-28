@@ -36,9 +36,10 @@ from app.ingestion.gse_parser import (  # noqa: E402
     parse_wind_export,
 )
 from app.ingestion.http_policy import FetchKind, FetchResult, fetch  # noqa: E402
-from balance import BALANCE_PARSER_VERSION, parse_balance  # noqa: E402
+from balance import parse_balance  # noqa: E402
 from store import (  # noqa: E402
     BalanceRecord,
+    balance_record,
     Record,
     balance_day_path,
     day_path,
@@ -150,7 +151,7 @@ class Collector:
 
     def _has_both(self, label: datetime) -> bool:
         return (any(r.period_label_utc == label for r in self._load(label.date()))
-                and any(r.period_label_utc == label and r.import_mw is not None
+                and any(r.period_label_utc == label and r.has_display
                         for r in self._load_balance(label.date())))
 
     def _status(self) -> dict:
@@ -192,10 +193,10 @@ class Collector:
             for day in {lb.date() for lb in labels}
             for r in self._load(day)
         }
-        bstored = {  # rows without gross import/export (older parser) count as missing
+        bstored = {  # rows without GSE-display semantics (older parser) count as missing (Issue #74 migration)
             r.period_label_utc
             for day in {lb.date() for lb in labels}
-            for r in self._load_balance(day) if r.import_mw is not None
+            for r in self._load_balance(day) if r.has_display
         }
         checked = {
             k: v for k, v in status.get("revalidated_at", {}).items()
@@ -307,7 +308,7 @@ class Collector:
             day = window_start.date()
             while day >= lower.date() and len(todo) < self.deep_per_run:
                 wind = {r.period_label_utc for r in self._load(day)}
-                bal = {r.period_label_utc for r in self._load_balance(day) if r.import_mw is not None}
+                bal = {r.period_label_utc for r in self._load_balance(day) if r.has_display}
                 label = min(window_start - PERIOD, datetime.combine(day, datetime.max.time(), UTC).replace(
                     second=0, microsecond=0, minute=57))
                 start = max(lower, datetime.combine(day, datetime.min.time(), UTC))
@@ -440,9 +441,7 @@ class Collector:
             report.balance_errors += 1
             print(f"balance refused {self.url(label)}: {exc}", file=sys.stderr)
             return
-        rec = BalanceRecord(label, b.period_label_local, b.hydro, b.thermal, b.wind, b.solar, b.generation,
-                            b.consumption, b.quality, now, digest, BALANCE_PARSER_VERSION,
-                            import_mw=b.imports, export_mw=b.exports)
+        rec = balance_record(label, b, now, digest)
         merged, changed = merge_balance(self._load_balance(label.date()), rec)
         if changed:
             self._bdays[label.date()] = merged
