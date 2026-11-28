@@ -1,4 +1,62 @@
-# Balance figures: semantics and the published arithmetic difference (20.11.2026)
+# Balance figures: semantics and the published arithmetic difference (20.11.2026, corrected 28.11.2026)
+
+## Correction of 28.11.2026 (Issue #74): headline figures follow GSE's website
+
+The earlier statement below, that line-based gross import/export match GSE's website, is
+**disproven** for the site inspected on 28.11.2026. The evidence is GSE's public JavaScript plus 11
+authentic files. Fixtures, hashes and a Node comparison harness are in
+`streamlit_cloud/tests/fixtures/gse_display/`.
+
+**What the website does** (`PowerGrid-DM9clxfu.js`, `useGseData-EDXHyi4_.js`):
+
+- Each block value is the sum of **all** `P`/`MvAvr03m` rows, both the subtotal and individual
+  lines.
+- With A, M, R, T the Azerbaijan, Armenia, Russia and Turkey block values, and S, J, N the
+  Russia rows named Salkhino, Java and Nakaduli:
+  - import = Σ max(x, 0) over [A, M, R − (N + S + J), T];
+  - export = Σ max(−x, 0) over [A, M, R, T], using the **unadjusted** R. The asymmetry is
+    deliberate on the site and is reproduced, not "fixed".
+- Displayed consumption = generation + import − export. This is a **derived** figure, not the XML
+  `TOTAL CONSUMPTION`.
+
+**Effect:** on 28.11.2026 19:57 Tbilisi, the old headline showed:
+- consumption 2162.85 MW (raw XML);
+- import 43.18 MW (Java 19.30 + Nakaduli 23.88).
+
+The site method gives consumption 2119.71, import 0 and export 21.52 MW. The 20:12 file rounds
+exactly to the owner's GSE screenshot. The remaining hydro/thermal differences between the two
+screenshots came from **different source periods** (19:57 vs 20:12), not from classification.
+
+**What WindCast stores and shows now** (parser `gse-balance-03m/3`, semantics `gse-site-display/1`):
+
+- Raw values are kept unchanged:
+  - every tie row, with its kind, name and quality code;
+  - raw XML consumption (`consumption_xml_mw`).
+- GSE-display import, export and consumption are stored in separately named columns.
+- The line-based gross flows stay as a diagnostic (`import_lines_mw`, `export_lines_mw`).
+- One projection (`streamlit_cloud/balance_view.py`) feeds the map, balance page, overview chart,
+  renewable shares and the CSV.
+- **Legacy rows** are archive rows stored by parser /1 or /2:
+  - they are re-parsed from the genuine XML wherever GSE still serves it, through the collector's
+    bounded recovery window and gap repair;
+  - otherwise they stay labelled `legacy`, and their display import/export/consumption are shown
+    as unavailable;
+  - no fixed value is subtracted, and net consumption − generation is never used as a substitute.
+- The published difference (below) is computed only against the **raw** XML consumption. Against
+  the derived consumption it would be zero by construction.
+- **Freshness:** the map and balance page merge the archive with a shared, bounded live poll of the
+  same XML the live wind value uses:
+  - 180 s cadence, at most 4 requests per poll, backoff and Retry-After respected, no weather
+    requests;
+  - rows are merged by exact source label, and the archive is authoritative;
+  - the source period (UTC+4) and its age are shown, and refreshing the page never makes an old
+    period fresh.
+
+**Limits:** this is the website's presentation algorithm as observed on 28.11.2026. It is not
+evidence of a GSE settlement rule, of physical national coverage, or of why those lines are
+excluded. The site may change; re-check its current asset names from the HTML.
+
+## Historical findings (20.11.2026, kept for the record)
 
 Evidence base: the `data` branch (5,547 stored wind/balance periods, 08.11-20.11.2026) and 84
 authentic GSE files sampled 12.11-20.11 (analysis only; see `docs/contracts/cross_border_flow_v1.md`).
@@ -8,9 +66,11 @@ authentic GSE files sampled 12.11-20.11 (analysis only; see `docs/contracts/cros
   sum × 0.05 h over stored periods only.
 - **Ties:** positive = flow into Georgia (import), negative = out (export). Verified by exact
   closure in SUB-coded files (below).
-- **Gross figures:** gross import = sum of positive tie flows, gross export = sum of |negative| flows,
-  using individual lines where the block publishes them, otherwise the block subtotal (the RUSSIA
-  subtotal reads 0 while its lines carry flow).
+- **Gross figures (parser /2, now diagnostic only):**
+  - gross import = sum of positive tie flows, gross export = sum of |negative| flows;
+  - individual lines are used where the block publishes them, otherwise the block subtotal (the
+    RUSSIA subtotal reads 0 while its lines carry flow);
+  - this is **not** the GSE website method; see the correction above.
 
 ## Time
 - A label marks the **end** of its 3-minute interval. Labels are stored in UTC; GSE file names and
@@ -42,6 +102,8 @@ authentic GSE files sampled 12.11-20.11 (analysis only; see `docs/contracts/cros
     (< 0.01 MW);
   - in all 49 files where either carries NRE, it is non-zero (mean 9.15 MW, max 27.54 MW);
   - the archive shows the same pattern (owner audit of 18.11: up to ~50 MW when NRE-coded).
+- **Interval-end labels and quality-code meanings** remain inferences or unpublished. They are not
+  confirmed facts.
 - **Interpretation limits:** the difference is a property of the published totals, coinciding
   exactly with the NRE code on the totals. It is **not** a measured physical system imbalance,
   network loss or unmetered flow, and the project does not label it as such. The original values
@@ -49,8 +111,9 @@ authentic GSE files sampled 12.11-20.11 (analysis only; see `docs/contracts/cros
 - **Open:** cause and meaning of NRE on the totals, which requires GSE.
 
 ## Observation affecting displayed imports
-- The `Java` line reported 18.299999 MW with code BLS in all 84 sampled files and is included in
-  gross import, as in GSE's own arithmetic. When the other import flows are zero, the displayed
+- The `Java` line reported 18.299999 MW with code BLS in all 84 sampled files and was included in
+  the parser /2 gross import. (Correction 28.11.2026: GSE's website excludes it from the displayed
+  import, as it excludes Salkhino and Nakaduli; see above.) When the other import flows are zero, the displayed
   national import (e.g. 18.3 MW on the live map at 20.11.2026 16:27 UTC) consists entirely of this
   persistent value. Whether to annotate or exclude it is an **owner decision** pending GSE's
   explanation; nothing has been changed.

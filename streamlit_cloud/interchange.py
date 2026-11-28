@@ -89,7 +89,8 @@ class BlockView:
     @property
     def flow_mw(self) -> float:
         """Block flow used for national arithmetic: individual lines when published, else subtotal
-        (same rule as balance._tie_flows, so it reproduces the archived import/export)."""
+        (same rule as balance._tie_flows, the parser /2 line-based figures). NOT GSE's website
+        display, which follows balance.gse_display (Issue #74)."""
         if self.lines:
             return float(sum(r.mw for r in self.lines))
         return self.subtotal.mw if self.subtotal is not None else 0.0

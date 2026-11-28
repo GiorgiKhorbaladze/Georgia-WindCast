@@ -61,7 +61,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/empty-data"
           (cd "$RUNNER_TEMP/empty-data" && python3 -m http.server 8765 >/dev/null 2>&1 &)
           cd streamlit_cloud
-          WINDCAST_DATA_BASE_URL=http://127.0.0.1:8765/ nohup ../.venv-st/bin/streamlit run app.py \
+          WINDCAST_DISABLE_LIVE=1 WINDCAST_DATA_BASE_URL=http://127.0.0.1:8765/ nohup ../.venv-st/bin/streamlit run app.py \
             --server.headless true --server.port 8501 > "$RUNNER_TEMP/streamlit.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8501/_stcore/health >/dev/null && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/streamlit.log"; exit 1
