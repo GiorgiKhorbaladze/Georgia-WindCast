@@ -7,6 +7,9 @@ name: OpenSTEF forecasts (experimental)
 # runner only; Chronos-2 weights (112 MB, pinned revision) come from the public HuggingFace Hub.
 # Nothing is published on the website: streamlit_cloud/mwmodel.py PUBLISH_FORECAST stays False and
 # the page shows values only for keys that pass the live publication gate.
+# OFF BY DEFAULT (fail closed): scheduled runs start only after the owner sets the repository variable
+# OPENSTEF_ENABLED=true. Merging this file starts nothing. A manual workflow_dispatch is a separate,
+# owner-initiated run.
 on:
   schedule:
     - cron: "47 1,7,13,19 * * *"
@@ -26,7 +29,7 @@ concurrency:
 
 jobs:
   openstef:
-    if: github.event_name == 'workflow_dispatch' || vars.OPENSTEF_PAUSED != 'true'
+    if: github.event_name == 'workflow_dispatch' || vars.OPENSTEF_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:

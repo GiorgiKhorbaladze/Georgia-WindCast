@@ -1,8 +1,11 @@
 # OpenSTEF forecasting engine (experimental)
 
 OpenSTEF (LF Energy, https://github.com/OpenSTEF/openstef) is integrated as an additional engine
-in the existing forecasting architecture. It does not replace any model. It adds one switch only:
-`vars.OPENSTEF_PAUSED`, which pauses its workflow.
+in the existing forecasting architecture. It does not replace any model.
+
+**Off by default:** merging starts nothing. Scheduled runs begin only after the owner sets the
+repository variable `OPENSTEF_ENABLED=true`. A manual `workflow_dispatch` is a separate,
+owner-initiated run. `PUBLISH_FORECAST` stays `False` in either case.
 
 | Item | Value |
 |---|---|
@@ -11,7 +14,7 @@ in the existing forecasting architecture. It does not replace any model. It adds
 | Models | `openstef_xgboost`: XGBoostForecaster, multi-quantile pinball loss. `openstef_lgbm`: LGBMForecaster. `openstef_chronos2`: Chronos-2 small, ONNX, CPU, zero-shot. |
 | Hyper-parameters | OpenSTEF library defaults, fixed before evaluation; only the seed is set. Nothing is tuned on test folds. |
 | Code | `streamlit_cloud/forecasting/openstef_engine.py`, `forecasting/run.py` (`openstef` command). |
-| Schedule | `.github/workflows/forecast-openstef.yml`, every 6 h on a free `ubuntu-latest` runner. |
+| Schedule | `.github/workflows/forecast-openstef.yml`, every 6 h on a free `ubuntu-latest` runner, **only when `vars.OPENSTEF_ENABLED == 'true'`**. |
 
 ## How it fits the existing design
 

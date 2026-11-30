@@ -164,6 +164,8 @@ def test_workflow_is_free_cpu_scheduled_and_writes_only_forecast_data():
     assert "group: forecast-data" in wf and "push -q origin forecast-data" in wf
     assert "git add -A ledger evaluation" in wf and "PUBLISH_FORECAST" in wf
     assert "pull_request" not in wf
+    # fail closed: schedules run only with the explicit opt-in variable; no pause-style default-on switch
+    assert "vars.OPENSTEF_ENABLED == 'true'" in wf and "OPENSTEF_PAUSED" not in wf
 
 
 def test_requirements_keep_existing_pins_and_pin_openstef():
