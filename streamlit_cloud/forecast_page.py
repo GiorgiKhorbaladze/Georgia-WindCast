@@ -41,13 +41,15 @@ def fetch(path: str, base: str = BASE) -> str | None:
 
 @st.cache_data(ttl=timedelta(minutes=10), show_spinner=False)
 def load() -> dict:
-    out = {"board": None, "history": None, "day_ahead": None, "tournament": None, "error": None}
+    out = {"board": None, "history": None, "day_ahead": None, "tournament": None, "openstef": None, "error": None}
     try:
         text = fetch("evaluation/leaderboard.json")
         if text:
             out["board"] = json.loads(text)
             tour = fetch("evaluation/tournament.json")
             out["tournament"] = json.loads(tour) if tour else None
+            ost = fetch("evaluation/openstef.json")
+            out["openstef"] = json.loads(ost) if ost else None
             for key, name in (("history", "history_backtest.csv"), ("history_live", "history_live.csv"),
                               ("day_ahead", "day_ahead_live.csv")):
                 body = fetch(f"evaluation/{name}")
@@ -135,6 +137,7 @@ def render(lang: str, reader=None, now=None) -> None:
         st.subheader(tr("fc_history", lang))
         ui.chart(_history_chart(hist[hist.cadence == cadence], lang))
     _tournament(data.get("tournament"), lang)
+    _openstef(data.get("openstef"), board, lang)
     ui.note(tr("fc_method", lang))
 
 
@@ -207,6 +210,95 @@ def _tournament(t: dict | None, lang: str) -> None:
     }), hide_index=True, width="stretch")
     if t.get("weather_ablation"):
         st.caption(tr("fc_tour_noweather", lang))
+
+
+OPENSTEF_VARIANTS = ("icon_openmeteo_local_weather", "gse_only")
+
+
+def openstef_summary(rep: dict | None, board: dict | None) -> dict | None:
+    """Everything the OpenSTEF section shows, derived from evaluation/openstef.json and the live
+    leaderboard; no MW forecast values (those appear only through the publication gate)."""
+    if not rep:
+        return None
+    gate = fgate.evaluate(board)
+    live_rows = [r for r in gate["rows"] if r["model_id"].startswith("openstef_")]
+    passing = [r for r in live_rows if r["passes"]]
+    variants = {k: v for k, v in (rep.get("variants") or {}).items() if v.get("scores")}
+    selected = None
+    for name in OPENSTEF_VARIANTS:  # pre-registered rule: lowest mean MAE over the common horizons
+        rows = [r for r in (variants.get(name) or {}).get("scores", []) if r["model_id"].startswith("openstef_")]
+        if rows:
+            df = pd.DataFrame(rows)
+            hs = set.intersection(*(set(g.horizon_h) for _, g in df.groupby("model_id")))
+            mean = df[df.horizon_h.isin(hs)].groupby("model_id")["mae"].mean()
+            selected = {"model_id": mean.idxmin(), "variant": name, "mean_mae": float(mean.min()),
+                        "horizons": sorted(int(h) for h in hs)}
+            break
+    intervals = rep.get("intervals") or {}
+    return {"rep": rep, "variants": variants, "selected": selected, "live_rows": live_rows,
+            "passing": passing, "status": "eligible" if passing else "experimental",
+            "validated_bands": sorted({(m, int(h)) for v in intervals.values() for m, hs in v.items()
+                                       for h, x in hs.items() if x.get("validated")})}
+
+
+def _openstef(rep: dict | None, board: dict | None, lang: str) -> None:
+    """OpenSTEF engine: status, selected model, update times, out-of-sample accuracy against the
+    existing models on identical folds, and interval validation. Forecast values themselves follow
+    the same publication gate as every model (``_mw_forecast``)."""
+    st.subheader(tr("os_title", lang))
+    summ = openstef_summary(rep, board)
+    if summ is None:
+        st.info(tr("os_none", lang))
+        return
+    rep, sel = summ["rep"], summ["selected"]
+    st.markdown(ui.badge(tr(f"os_status_{summ['status']}", lang), "fresh" if summ["status"] == "eligible" else "unverified"),
+                unsafe_allow_html=True)
+    issue = rep.get("issue") or {}
+    data = rep.get("data") or {}
+    ui.cards([
+        ui.card(tr("os_selected", lang), model_name(sel["model_id"], lang) if sel else "-", "",
+                tr("os_selected_sub", lang, mae=f"{sel['mean_mae']:.1f}") if sel else ""),
+        ui.card(tr("os_issued", lang), _local(issue.get("issued_at")), "",
+                tr("os_cutoff", lang, t=_local(issue.get("cutoff")))),
+        ui.card(tr("os_evaluated", lang), _local(rep.get("evaluated_at")), "", f"OpenSTEF {rep.get('openstef_version', '')}"),
+        ui.card(tr("os_data", lang), str(data.get("complete_hours", 0)), tr("os_hours", lang),
+                tr("os_icon_runs", lang, n=data.get("icon_runs", 0))),
+    ])
+    ui.note(tr("os_note", lang, days=fgate.MIN_DAYS, cases=fgate.MIN_CASES))
+    if not summ["variants"]:
+        st.info(tr("fc_no_cases", lang))
+        return
+    names = [v for v in OPENSTEF_VARIANTS if v in summ["variants"]]
+    name = st.radio(tr("fc_tour_variant", lang), names, horizontal=True, key="os_v",
+                    format_func=lambda v: _variant_label(v, lang))
+    df = pd.DataFrame(summ["variants"][name]["scores"])
+    st.dataframe(pd.DataFrame({
+        tr("fc_col_h", lang): [f"{h} {tr('fc_h', lang)}" for h in df.horizon_h],
+        tr("fc_col_model", lang): [model_name(m, lang) for m in df.model_id],
+        "MAE, MW": df.mae.round(2), "RMSE, MW": df.rmse.round(2), "Bias, MW": df.bias.round(2),
+        tr("fc_col_skill", lang): [tr("fc_reference", lang) if m == "persistence" else "-" if s is None else f"{s:+.3f}"
+                                   for m, s in zip(df.model_id, df.skill, strict=True)],
+        tr("fc_col_ci", lang): ["-" if c is None else f"{c[0]:+.2f} ... {c[1]:+.2f}" for c in df.skill_90ci],
+        tr("fc_col_cases", lang): df.cases, tr("fc_col_indep", lang): df.independent_days,
+        tr("fc_col_evidence", lang): [tr(f"fc_ev_{e}", lang) for e in df.evidence],
+    }), hide_index=True, width="stretch")
+    iv = (rep.get("intervals") or {}).get(name) or {}
+    rows = [(m, int(h), x) for m, hs in iv.items() for h, x in hs.items()]
+    if rows:
+        st.caption(tr("os_band_title", lang))
+        st.dataframe(pd.DataFrame({
+            tr("fc_col_model", lang): [model_name(m, lang) for m, _h, _x in rows],
+            tr("fc_col_h", lang): [f"{h} {tr('fc_h', lang)}" for _m, h, _x in rows],
+            tr("os_coverage", lang): [f"{100 * x['coverage']:.0f}%" for _m, _h, x in rows],
+            tr("os_width", lang): [round(x["mean_width"], 1) for _m, _h, x in rows],
+            tr("fc_col_cases", lang): [x["cases"] for _m, _h, x in rows],
+            tr("os_band_ok", lang): [tr("os_yes" if x["validated"] else "os_no", lang) for _m, _h, x in rows],
+        }), hide_index=True, width="stretch")
+        ui.note(tr("os_band_rule", lang))
+    if summ["live_rows"]:
+        reasons = sorted({w for r in summ["live_rows"] for w in r["reasons"] if "days" in w or "cases" in w})
+        st.caption(tr("os_gate", lang, n=len(summ["passing"]), total=len(summ["live_rows"]),
+                      why="; ".join(reasons[:3]) or "-"))
 
 
 @st.cache_data(ttl=timedelta(minutes=5), show_spinner=False)

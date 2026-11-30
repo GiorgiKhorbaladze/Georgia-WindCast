@@ -140,12 +140,14 @@ def cmd_evaluate(data_dir: Path, out: Path, now: datetime, force: bool = False) 
         evaluate.daily_history(df).to_csv(out / "evaluation" / f"history_{name}.csv", index=False)
         evaluate.day_ahead_energy(recs, obs).to_csv(out / "evaluation" / f"day_ahead_{name}.csv", index=False)
         if name == "live" and len(recs):
-            latest = max(r.issued_at_utc for r in recs)
-            cur = [r for r in recs if r.issued_at_utc == latest]
+            newest: dict[str, datetime] = {}  # newest issue of every model (models issue on different schedules)
+            for r in recs:
+                newest[r.model_id] = max(newest.get(r.model_id, r.issued_at_utc), r.issued_at_utc)
+            cur = [r for r in recs if r.issued_at_utc == newest[r.model_id]]
             pd.DataFrame([dict(model_id=r.model_id, cadence=r.cadence, issued=r.issued_at_utc.isoformat(),
                                cutoff=r.data_cutoff_utc.isoformat(), valid_from=r.valid_from_utc.isoformat(),
-                               valid_to=r.valid_to_utc.isoformat(), mw=r.prediction_mw) for r in cur]
-                         ).to_csv(out / "evaluation" / "latest.csv", index=False)
+                               valid_to=r.valid_to_utc.isoformat(), mw=r.prediction_mw, q10=r.q10_mw, q90=r.q90_mw)
+                          for r in cur]).to_csv(out / "evaluation" / "latest.csv", index=False)
     (out / "evaluation" / "leaderboard.json").write_text(json.dumps(report, indent=1, default=str) + "\n")
     return {"result": "evaluated", "live_cases": report["live"]["coverage"], "backtest": report["backtest"]["coverage"]}
 
@@ -263,6 +265,102 @@ def cmd_tournament(data_dir: Path, out: Path, now: datetime) -> dict:
     return {"result": "tournament", "variants": list(variants), "sources": report["sources"]}
 
 
+OPENSTEF_ISSUE_EVERY = timedelta(hours=5)  # workflow runs every 6 h
+OPENSTEF_EVAL_EVERY = timedelta(hours=20)
+OPENSTEF_HORIZONS = (1, 3, 6, 24, 48)
+
+
+def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = False) -> dict:
+    """OpenSTEF engine (forecasting/openstef_engine.py), GitHub Actions only.
+
+    1. Daily: rolling-origin comparison on the SAME independent day folds and horizons as the
+       tournament, GSE-only and with as-of ICON weather at the wind-farm points, OpenSTEF models next
+       to the fast existing challengers; plus the out-of-sample P10-P90 coverage that decides whether
+       an interval may ever be shown. Written to evaluation/openstef.json (+ predictions csv.gz).
+    2. Every run (at most every 5 h; the workflow runs every 6 h): a 48 h hourly issue into the live ledger at the SAME data cutoff
+       as the baselines (state.json), so live scoring and the publication gate treat OpenSTEF like any
+       other model. Nothing is shown on the website unless the gate passes and PUBLISH_FORECAST is on.
+    """
+    import time
+
+    from forecasting import mlmodels, openstef_engine as oe, tournament, weather_points
+    from forecasting.features import asof
+
+    if not oe.available():
+        return {"result": "openstef_unavailable"}
+    obs = load_obs(data_dir, now.date(), EVAL_DAYS)
+    y = tournament.hourly(obs)
+    runs = weather_points.available_runs(out)
+    weather = tournament.weather_features(runs, lambda r: weather_points.load_run(out, r), ("east",)) if runs else None
+    ev_dir = out / "evaluation"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    rep_path = ev_dir / "openstef.json"
+    rep = json.loads(rep_path.read_text()) if rep_path.exists() else {}
+    result: dict = {"result": "openstef"}
+
+    last_eval = rep.get("evaluated_at")
+    if force_eval or not last_eval or now - datetime.fromisoformat(last_eval) >= OPENSTEF_EVAL_EVERY:
+        t0 = time.monotonic()
+        base = [mlmodels.Persistence(), mlmodels.RidgeLags(), mlmodels.Xgb(), mlmodels.Lgbm(), mlmodels.CatBoost()]
+        variants, intervals = {}, {}
+        for name, fn, extra in (("gse_only", None, oe.specs()),
+                                ("icon_openmeteo_local_weather", weather, [oe.OpenstefXgb(), oe.OpenstefLgbm()])):
+            if name != "gse_only" and fn is None:
+                variants[name] = {"skipped": "no as-of ICON runs stored"}
+                continue
+            res = tournament.run(obs, specs=[*base, *extra], weather=fn, horizons=OPENSTEF_HORIZONS)
+            variants[name] = {"status": res["status"], "scores": res["scores"], "notes": res["notes"],
+                              "excluded": res["excluded"], "weather_features": res["weather_features"]}
+            res["predictions"].to_csv(ev_dir / f"openstef_{name}.csv.gz", index=False)
+            for spec in extra:
+                intervals.setdefault(name, {})[spec.model_id] = {
+                    str(h): v for h, v in oe.interval_report(spec.last_quantiles).items()}
+        hours = int(y.notna().sum())
+        rep = {"evaluated_at": now.isoformat(), "openstef_version": oe.OPENSTEF_VERSION,
+               "chronos_checkpoint": {"size": oe.CHRONOS_SIZE, "revision": oe.CHRONOS_REVISIONS[oe.CHRONOS_SIZE]},
+               "horizons_h": list(OPENSTEF_HORIZONS), "min_days": tournament.MIN_DAYS,
+               "independence_unit": "local day", "hyperparameters": "OpenSTEF library defaults, seed fixed",
+               "data": {"complete_hours": hours, "first_hour": y.first_valid_index(), "last_hour": y.last_valid_index(),
+                        "icon_runs": len(runs), "first_icon_run": runs[0].run_utc if runs else None},
+               "variants": variants, "intervals": intervals,
+               "interval_rule": "P10-P90 shown only where out-of-sample coverage is within 0.05 of 0.80 "
+                                "on >= 200 cases",
+               "eval_seconds": round(time.monotonic() - t0), "issue": rep.get("issue")}
+        result["evaluated"] = True
+
+    state = json.loads((out / "state.json").read_text()) if (out / "state.json").exists() else {}
+    last_issue = (rep.get("issue") or {}).get("issued_at")
+    if not state.get("last_cutoff"):
+        result["issue"] = "no baseline cutoff yet"
+    elif last_issue and now - datetime.fromisoformat(last_issue) < OPENSTEF_ISSUE_EVERY:
+        result["issue"] = "not due"
+    else:
+        cutoff = datetime.fromisoformat(state["last_cutoff"])
+        seen = y[y.index + pd.Timedelta(hours=1) <= pd.Timestamp(cutoff)]
+        issue_t = seen.last_valid_index() + pd.Timedelta(hours=1) if seen.notna().any() else None
+        prev_cut = (rep.get("issue") or {}).get("cutoff")
+        if issue_t is None:
+            result["issue"] = "no complete hour"
+        elif prev_cut and datetime.fromisoformat(prev_cut) >= cutoff:
+            result["issue"] = "no new cutoff"
+        else:
+            t0 = time.monotonic()
+            run = asof(runs, now) if runs else None
+            validated = (rep.get("intervals") or {}).get("icon_openmeteo_local_weather") or {}
+            validated = {**validated, **{k: v for k, v in ((rep.get("intervals") or {}).get("gse_only") or {}).items()
+                                         if k == "openstef_chronos2"}}
+            recs, irep = oe.issue(y[y.index < issue_t], issue_t, cutoff, now, weather=weather, validated=validated,
+                                  weather_run=run.run_utc if run else None,
+                                  inputs_sha256=_hash(obs[obs.index <= pd.Timestamp(cutoff)].iloc[-28 * 480:]))
+            added = ledger.append(out, recs)
+            rep["issue"] = {"issued_at": now.isoformat(), "cutoff": cutoff.isoformat(), **irep, "records": added,
+                            "weather_run": run.run_utc.isoformat() if run else None,
+                            "seconds": round(time.monotonic() - t0)}
+            result["issue"] = {"records": added, "cutoff": cutoff.isoformat()}
+    rep_path.write_text(json.dumps(rep, indent=1, default=str) + "\n")
+    return result
+
+
 def cmd_weather(data_dir: Path, out: Path, now: datetime) -> dict:
     import os
 
@@ -282,7 +380,8 @@ def cmd_weather(data_dir: Path, out: Path, now: datetime) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["issue", "backtest", "evaluate", "weather", "sources", "tournament", "vc-reserve"])
+    ap.add_argument("cmd", choices=["issue", "backtest", "evaluate", "weather", "sources", "tournament", "vc-reserve",
+                                    "openstef"])
     ap.add_argument("--data-dir", type=Path)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--force", action="store_true", help="evaluate even if the last run is recent")
@@ -302,6 +401,8 @@ def main(argv: list[str] | None = None) -> int:
         result = cmd_sources(a.out_dir, now)
     elif a.cmd == "tournament":
         result = cmd_tournament(a.data_dir, a.out_dir, now)
+    elif a.cmd == "openstef":
+        result = cmd_openstef(a.data_dir, a.out_dir, now, a.force)
     elif a.cmd == "weather":
         result = cmd_weather(a.data_dir, a.out_dir, now)
     elif a.cmd == "evaluate":
