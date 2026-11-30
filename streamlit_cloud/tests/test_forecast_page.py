@@ -49,7 +49,7 @@ def test_page_shows_scores_but_never_forecast_values(lang):
     assert tr("fc_withheld", lang) in text
     assert "evaluation/latest.csv" not in calls  # forecast values are not even downloaded
     assert any(w.value == tr("fc_insufficient", lang, days=14, cases=200) for w in at.warning)
-    assert len(at.dataframe) == 2 and len(at.get("download_button")) == 1
+    assert len(at.dataframe) == 4 and len(at.get("download_button")) == 1  # + OpenSTEF comparison and interval check
     assert not any(w.value == tr("fc_load_error", lang) for w in at.warning)  # empty CSVs are fine
 
 
@@ -74,7 +74,7 @@ def test_navigation_and_texts():
 def test_tournament_table_counts_independent_days():
     at, _ = run("en")
     assert tr("fc_tour", "en") in [s.value for s in at.subheader]
-    assert len(at.dataframe) == 2  # stage I comparison + tournament
+    assert len(at.dataframe) == 4  # stage I comparison + tournament + OpenSTEF comparison + interval check
     cols = list(at.dataframe[1].value.columns)
     assert tr("fc_col_indep", "en") in cols
     assert any(tr("fc_tour_noweather", "en") == c.value for c in at.caption)
