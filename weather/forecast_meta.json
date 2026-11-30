@@ -1,7 +1,7 @@
 {
-  "run": "2026-11-29T18:00:00+00:00",
-  "retrieved": "2026-11-29T22:00:53.981258+00:00",
+  "run": "2026-11-30T00:00:00+00:00",
+  "retrieved": "2026-11-30T05:45:38.524755+00:00",
   "url": "https://api.open-meteo.com/v1/forecast?latitude=42.055596,41.895560,42.022423&longitude=43.985914,44.370612,44.047890&hourly=wind_speed_10m,wind_direction_10m,wind_speed_80m,wind_direction_80m,wind_speed_120m,wind_direction_120m,wind_speed_180m,wind_direction_180m&models=icon_global&forecast_days=4&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT",
-  "sha256": "a6d308f4e41d774fadd179f7a7d1aeaac5915d8f20d4cb40f239329a5300b0d2",
+  "sha256": "9e6ef8a450a7a5525523463f7df554f9bc53da8562e65495b8c5fc8e69250db9",
   "content_addressed": true
 }
