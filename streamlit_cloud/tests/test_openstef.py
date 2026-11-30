@@ -529,3 +529,74 @@ def test_w76_4_horizon_expired_at_completion_counts_as_accounted(tmp_path, engin
     assert res["issue"]["status"] == "success"
     assert all(set(v) >= {1, 2} for v in rep["issue"]["expired_keys"].values())
     assert all(v == [] for v in rep["issue"]["missing_keys"].values())
+
+
+def test_w76_4_all_failed_attempts_are_bounded_per_cutoff(tmp_path, engine):
+    from forecasting import run
+    data, out, cutoff = _data(tmp_path)
+    engine["fail"] |= {"xgboost", "lgbm", "chronos2"}
+    seen = []
+    for k in range(run.OPENSTEF_MAX_ATTEMPTS + 1):
+        at = cutoff + timedelta(minutes=5, hours=6 * k)
+        before = len(engine["fit"]) + len(engine["chronos"])
+        res = run.cmd_openstef(data, out, at, clock=lambda at=at: at)
+        seen.append((res["issue"], len(engine["fit"]) + len(engine["chronos"]) - before, res["failed"]))
+    rep = json.loads((out / "evaluation" / "openstef.json").read_text())
+    assert [s[0]["status"] for s in seen[:4] if isinstance(s[0], dict)] == ["failed"] * 4
+    assert rep["attempts_by_cutoff"][cutoff.isoformat()] == run.OPENSTEF_MAX_ATTEMPTS
+    assert str(seen[4][0]).startswith("retry limit reached (failed)") and seen[4][1] == 0 and seen[4][2]  # no model run
+    assert "issue" not in rep  # no successful ledger rows were invented to hold the counter
+    # a genuinely new cutoff gets its own budget
+    new_cut = cutoff + timedelta(hours=1)
+    (out / "state.json").write_text(json.dumps({"last_cutoff": new_cut.isoformat()}))
+    from store import Record, day_path, parse_day_csv, render_day_csv
+    p = data / day_path(new_cut.date())
+    old = parse_day_csv(p.read_text()) if p.exists() else []
+    extra = [Record((cutoff + timedelta(minutes=3 * i)).replace(tzinfo=UTC), "x", 50.0, "ACT", new_cut, "s", "p")
+             for i in range(1, 21)]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(render_day_csv(old + extra), encoding="utf-8")
+    engine["fail"].clear()
+    late = cutoff + timedelta(hours=31)
+    res = run.cmd_openstef(data, out, late, clock=lambda: new_cut + timedelta(minutes=2))
+    assert res["issue"]["status"] in ("success", "partial") and res["issue"]["cutoff"] == new_cut.isoformat()
+
+
+def test_w76_4_expired_missing_key_is_not_run_and_is_recorded_as_expired(tmp_path, engine):
+    from forecasting import run
+    data, out, cutoff = _data(tmp_path)
+    now = cutoff + timedelta(minutes=5)
+    engine["short"].add(24)
+    run.cmd_openstef(data, out, now, clock=lambda: now)
+    engine["short"].clear()
+    engine["fit"].clear()
+    engine["chronos"].clear()
+    later = now + timedelta(hours=25)  # h=24 (cutoff+23 h .. +24 h) is over; the clock really advances
+    res = run.cmd_openstef(data, out, later, clock=lambda: later)
+    rep = json.loads((out / "evaluation" / "openstef.json").read_text())
+    assert engine["fit"] == [] and engine["chronos"] == []  # zero model calls for the expired key
+    assert res["issue"]["status"] == "success"
+    for m in ("openstef_xgboost", "openstef_lgbm", "openstef_chronos2"):
+        assert 24 in rep["issue"]["expired_keys"][m] and rep["issue"]["missing_keys"][m] == []
+
+
+def test_w76_4_unfilled_key_expiring_during_computation_is_terminal(monkeypatch):
+    y = hourly()
+    issue_t = pd.Timestamp(T0 + timedelta(days=8))
+    cutoff = issue_t.to_pydatetime()
+    clock = Clock(cutoff, timedelta(minutes=50))
+
+    def fit(kind, train, test, feats, h, calibrate=True):
+        clock.tick()
+        if h == 2:
+            raise InsufficientData("short")
+        if h == 3:
+            raise RuntimeError("boom")
+        return pd.DataFrame({"q10": [1.0], "q50": [2.0], "q90": [3.0], "calibrated": [False]}, index=test.index)
+
+    monkeypatch.setattr(oe, "fit_predict_quantiles", fit)
+    recs, rep = oe.issue(y[y.index < issue_t], issue_t, cutoff, clock, kinds=("xgboost",), horizons=(2, 3, 24))
+    m = rep["models"]["openstef_xgboost"]
+    # 3 fits x 50 min -> ready at +150 min: hours 2 (ends +2 h) is over; hour 3 (ends +3 h) is not
+    assert m["expired_before_ready"] == [2] and m["insufficient"] == [] and m["errored"] == [3]
+    assert m["issued_hours"] == [24] and m["errors"] == 1

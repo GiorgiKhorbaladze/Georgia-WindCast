@@ -326,13 +326,22 @@ def issue(y: pd.Series, issue_t: pd.Timestamp, cutoff, clock, weather=None, kind
     validated, skip = validated or {}, skip or {}
     preds: list[tuple] = []  # (model_id, h, q, uses_weather)
     report: dict = {"models": {}, "issue_hour": issue_t.isoformat()}
+    started = clock()
+
+    def over(h, at) -> bool:  # target hour starts before the data cutoff or has already ended at ``at``
+        start = (issue_t + pd.Timedelta(hours=h - 1)).to_pydatetime()
+        return start < cutoff or start + timedelta(hours=1) <= at
     for kind in kinds:
         model_id = f"openstef_{kind}"
         notes: list[str] = []
         errored: list[int] = []
         insufficient: list[int] = []
+        expired: list[int] = []
         for h in horizons:
             if h in skip.get(model_id, set()):
+                continue
+            if over(h, started):  # already terminal before any computation: never run (W76-4)
+                expired.append(h)
                 continue
             try:
                 X = T.design(y, h, weather)
@@ -369,8 +378,8 @@ def issue(y: pd.Series, issue_t: pd.Timestamp, cutoff, clock, weather=None, kind
                 notes.append(f"h={h}: non-finite")
                 continue
             preds.append((model_id, h, q, uses_weather))
-        report["models"][model_id] = {"notes": notes[:20], "errors": len(errored), "errored": errored,
-                                      "insufficient": insufficient, "expired_before_ready": []}
+        report["models"][model_id] = {"notes": notes[:20], "errored": errored,
+                                      "insufficient": insufficient, "expired_before_ready": expired}
     issued = clock()  # forecasts are complete only now
     records = []
     for model_id, h, q, uses_weather in preds:
@@ -384,6 +393,13 @@ def issue(y: pd.Series, issue_t: pd.Timestamp, cutoff, clock, weather=None, kind
                                       round(float(q["q50"]), 4),
                                       round(float(q["q10"]), 4) if band else None,
                                       round(float(q["q90"]), 4) if band else None, "none", inputs_sha256))
+    for m in report["models"].values():  # unfilled keys that ended during computation are terminal too
+        for key in ("insufficient", "errored"):
+            gone = [h for h in m[key] if over(h, issued)]
+            m[key] = [h for h in m[key] if h not in gone]
+            m["expired_before_ready"].extend(gone)
+        m["expired_before_ready"] = sorted(set(m["expired_before_ready"]))
+        m["errors"] = len(m["errored"])
     for model_id, m in report["models"].items():
         m["issued_hours"] = sorted(int((r.valid_from_utc - issue_t.to_pydatetime()) / timedelta(hours=1)) + 1
                                    for r in records if r.model_id == model_id)

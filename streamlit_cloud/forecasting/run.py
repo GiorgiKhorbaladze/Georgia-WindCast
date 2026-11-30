@@ -337,8 +337,10 @@ def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = Fa
             result["issue"] = "no complete hour"
         elif same and prev.get("status") == "success":
             result["issue"] = "no new cutoff"
-        elif same and int(prev.get("attempts", 1)) >= OPENSTEF_MAX_ATTEMPTS:
-            result["issue"] = f"retry limit reached ({prev.get('status')})"
+        elif int((rep.get("attempts_by_cutoff") or {}).get(cutoff.isoformat(), 0)) >= OPENSTEF_MAX_ATTEMPTS:
+            last = (rep.get("issue_attempt") or {}).get("status")
+            result["issue"] = f"retry limit reached ({last})"
+            result["failed"] = last == "failed"  # sustained failure stays visible, without new model runs
         elif prev.get("cutoff") and datetime.fromisoformat(prev["cutoff"]) > cutoff:
             result["issue"] = "cutoff older than the last issue"
         else:
@@ -365,7 +367,11 @@ def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = Fa
             missing = {m: sorted(set(horizons) - set(issued_keys[m]) - set(expired_keys[m])) for m in irep["models"]}
             ever = any(issued_keys.values())
             status = "success" if ever and not any(missing.values()) else ("partial" if ever else "failed")
-            attempts = int(prev.get("attempts", 0)) + 1 if same else 1
+            # attempt accounting per cutoff, independent of whether any record was written (W76-4)
+            counts = dict(rep.get("attempts_by_cutoff") or {})
+            attempts = int(counts.get(cutoff.isoformat(), 0)) + 1
+            counts[cutoff.isoformat()] = attempts
+            rep["attempts_by_cutoff"] = dict(sorted(counts.items())[-20:])
             attempt = {"attempted_at": now.isoformat(), "status": status, "cutoff": cutoff.isoformat(),
                        "records": added, "attempts": attempts, "missing_keys": missing,
                        "seconds": round(time.monotonic() - t0), **irep,

@@ -59,7 +59,12 @@ It goes through OpenSTEF's `WindPowerFeatureAdder` and is used where known, neve
   - partial, when hours are still missing;
   - failed, when no record was written. This exits 2; the workflow still commits the status.
 - **Retries (W76-4):** at the same cutoff, up to 4 attempts retry only the missing, still-future
-  hours. Existing ledger rows are never rewritten.
+  hours.
+  - Attempts are counted per cutoff, including attempts that wrote nothing.
+  - After the limit, no model runs and a failed status stays failed.
+  - Hours that are over before or during computation are terminal, whether or not a prediction
+    existed.
+  - Existing ledger rows are never rewritten.
 - **Data cutoff:** the same cutoff as the baselines (`state.json`), so live scoring has common
   cases with persistence.
 - **Records:** written to the append-only ledger under the existing contract (`1h` cadence). Hours
