@@ -88,8 +88,11 @@ It goes through OpenSTEF's `WindPowerFeatureAdder` and is used where known, neve
 The Forecast page gains an OpenSTEF section showing:
 
 - status;
-- the selected model, by a pre-registered rule: lowest mean MAE over common horizons, with the
-  weather variant first;
+- the selected model: lowest mean MAE over the horizons where all OpenSTEF models were scored.
+  The comparison is GSE-only, where all three models, Chronos-2 included, are scored on the same
+  cases. The weather variant is used only once a weather column actually passes the 80 % rule.
+  (Corrected 30.11.2026: the first rule preferred the weather variant even when it used no
+  weather. That silently dropped Chronos-2 and showed LightGBM.)
 - forecast update time and data cutoff;
 - historical validation;
 - comparison with the existing models;

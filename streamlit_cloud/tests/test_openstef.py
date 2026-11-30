@@ -239,14 +239,29 @@ def test_page_section_shows_status_accuracy_and_no_forecast_values(lang):
 
 
 def test_selected_model_rule_is_lowest_mean_mae_on_common_horizons():
+    """Real fixture: no weather column passed the 80 % rule, so the selection uses GSE-only, where all
+    three OpenSTEF models (Chronos-2 included) are scored on the same cases."""
     import forecast_page
     rep = json.loads((Path(__file__).parent / "fixtures" / "forecast" / "openstef.json").read_text())
     summ = forecast_page.openstef_summary(rep, None)
-    rows = [r for r in rep["variants"]["icon_openmeteo_local_weather"]["scores"] if r["model_id"].startswith("openstef_")]
+    rows = [r for r in rep["variants"]["gse_only"]["scores"] if r["model_id"].startswith("openstef_")]
     df = pd.DataFrame(rows)
-    assert summ["selected"]["variant"] == "icon_openmeteo_local_weather"
-    assert summ["selected"]["model_id"] == df.groupby("model_id")["mae"].mean().idxmin()
+    assert summ["selected"]["variant"] == "gse_only"
+    assert summ["selected"]["candidates"] == ["openstef_chronos2", "openstef_lgbm", "openstef_xgboost"]
+    assert summ["selected"]["model_id"] == df.groupby("model_id")["mae"].mean().idxmin() == "openstef_chronos2"
     assert summ["status"] == "experimental" and summ["validated_bands"] == []
+
+
+def test_selection_uses_the_weather_variant_only_when_weather_was_used():
+    import forecast_page
+    score = lambda m, mae: {"horizon_h": 1, "model_id": m, "mae": mae}  # noqa: E731
+    gse = {"scores": [score("openstef_lgbm", 10.0), score("openstef_chronos2", 9.0)], "weather_features": {"1": []}}
+    weather_unused = {"scores": [score("openstef_lgbm", 10.0)], "weather_features": {"1": []}}
+    weather_used = {"scores": [score("openstef_lgbm", 8.0)], "weather_features": {"1": ["zemo:wind_speed_80m"]}}
+    pick = lambda w: forecast_page.openstef_summary(  # noqa: E731
+        {"variants": {"gse_only": gse, "icon_openmeteo_local_weather": w}}, None)["selected"]
+    assert pick(weather_unused)["variant"] == "gse_only" and pick(weather_unused)["model_id"] == "openstef_chronos2"
+    assert pick(weather_used)["variant"] == "icon_openmeteo_local_weather" and pick(weather_used)["model_id"] == "openstef_lgbm"
 
 
 @pytest.mark.skipif(not HAS_OPENSTEF or not __import__("os").environ.get("OPENSTEF_CHRONOS_TEST"),

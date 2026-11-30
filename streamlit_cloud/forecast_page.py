@@ -215,6 +215,21 @@ def _tournament(t: dict | None, lang: str) -> None:
 OPENSTEF_VARIANTS = ("icon_openmeteo_local_weather", "gse_only")
 
 
+def selection_variant(variants: dict) -> str | None:
+    """Which comparison the selected model comes from. The weather variant only if weather columns
+    were actually used there (it then differs from GSE-only); otherwise GSE-only, which holds ALL
+    OpenSTEF models (Chronos-2 included) on the same folds and cases. While no weather column passes
+    the tournament's 80 % coverage rule, the weather variant is identical to GSE-only minus
+    Chronos-2, so choosing it would silently drop a model from the comparison."""
+    weather = variants.get("icon_openmeteo_local_weather") or {}
+    used = any(cols for cols in (weather.get("weather_features") or {}).values())
+    if used and weather.get("scores"):
+        return "icon_openmeteo_local_weather"
+    if (variants.get("gse_only") or {}).get("scores"):
+        return "gse_only"
+    return next((n for n in OPENSTEF_VARIANTS if (variants.get(n) or {}).get("scores")), None)
+
+
 def openstef_summary(rep: dict | None, board: dict | None) -> dict | None:
     """Everything the OpenSTEF section shows, derived from evaluation/openstef.json and the live
     leaderboard; no MW forecast values (those appear only through the publication gate)."""
@@ -224,19 +239,18 @@ def openstef_summary(rep: dict | None, board: dict | None) -> dict | None:
     live_rows = [r for r in gate["rows"] if r["model_id"].startswith("openstef_")]
     passing = [r for r in live_rows if r["passes"]]
     variants = {k: v for k, v in (rep.get("variants") or {}).items() if v.get("scores")}
+    name = selection_variant(variants)
     selected = None
-    for name in OPENSTEF_VARIANTS:  # pre-registered rule: lowest mean MAE over the common horizons
-        rows = [r for r in (variants.get(name) or {}).get("scores", []) if r["model_id"].startswith("openstef_")]
-        if rows:
-            df = pd.DataFrame(rows)
-            hs = set.intersection(*(set(g.horizon_h) for _, g in df.groupby("model_id")))
-            if not hs:  # models scored on disjoint horizons: no fair comparison, nothing selected (W76-5)
-                selected = {"model_id": None, "variant": name, "mean_mae": None, "horizons": []}
-                break
+    rows = [r for r in (variants.get(name) or {}).get("scores", []) if r["model_id"].startswith("openstef_")]
+    if rows:  # rule: lowest mean MAE over the horizons ALL OpenSTEF models in that variant were scored on
+        df = pd.DataFrame(rows)
+        hs = set.intersection(*(set(g.horizon_h) for _, g in df.groupby("model_id")))
+        if not hs:  # models scored on disjoint horizons: no fair comparison, nothing selected (W76-5)
+            selected = {"model_id": None, "variant": name, "mean_mae": None, "horizons": []}
+        else:
             mean = df[df.horizon_h.isin(hs)].groupby("model_id")["mae"].mean()
             selected = {"model_id": mean.idxmin(), "variant": name, "mean_mae": float(mean.min()),
-                        "horizons": sorted(int(h) for h in hs)}
-            break
+                        "horizons": sorted(int(h) for h in hs), "candidates": sorted(mean.index)}
     intervals = rep.get("intervals") or {}
     return {"rep": rep, "variants": variants, "selected": selected, "live_rows": live_rows,
             "passing": passing, "status": "eligible" if passing else "experimental",
