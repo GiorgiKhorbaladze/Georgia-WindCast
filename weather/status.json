@@ -1,6 +1,6 @@
 {
   "era5": "unchanged",
-  "forecast": "unchanged",
+  "forecast": "failed: timeout",
   "hist_forecast": "unchanged",
-  "last_run_at": "2026-11-30T01:15:34.573151+00:00"
+  "last_run_at": "2026-11-30T01:30:51.447600+00:00"
 }
