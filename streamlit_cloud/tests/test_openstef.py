@@ -252,7 +252,7 @@ def test_selected_model_rule_is_lowest_mean_mae_on_common_horizons():
     assert summ["status"] == "experimental" and summ["validated_bands"] == []
 
 
-def test_selection_uses_the_weather_variant_only_when_weather_was_used():
+def test_selected_model_uses_the_weather_variant_only_when_weather_was_used():
     import forecast_page
     score = lambda m, mae: {"horizon_h": 1, "model_id": m, "mae": mae}  # noqa: E731
     gse = {"scores": [score("openstef_lgbm", 10.0), score("openstef_chronos2", 9.0)], "weather_features": {"1": []}}
