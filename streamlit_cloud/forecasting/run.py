@@ -322,6 +322,10 @@ def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = Fa
                "independence_unit": "local day", "hyperparameters": "OpenSTEF library defaults, seed fixed",
                "data": {"complete_hours": hours, "first_hour": y.first_valid_index(), "last_hour": y.last_valid_index(),
                         "icon_runs": len(runs), "first_icon_run": runs[0].run_utc if runs else None},
+               "weather_input": "OpenSTEF models: windspeed = mean as-of ICON hub-height wind (80/120 m) at the "
+                                "Kartli/Ruisi and Zemo points, used where known (WindPowerFeatureAdder); the "
+                                "weather_features lists only columns that passed the tournament's 80 % filter; "
+                                "Chronos-2: GSE history only",
                "variants": variants, "intervals": intervals,
                "interval_rule": "P10-P90 shown only where out-of-sample coverage is within 0.05 of 0.80 "
                                 "on >= 200 cases",

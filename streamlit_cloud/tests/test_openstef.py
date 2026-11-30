@@ -118,6 +118,12 @@ def test_windspeed_proxy_never_fills_missing_weather():
     assert oe.windspeed(pd.DataFrame({"x": [1.0]})).isna().all()
 
 
+def test_empty_test_rows_return_empty_frame():
+    q = oe.fit_predict_quantiles("xgboost", pd.DataFrame(columns=["y", "target_start"]),
+                                 pd.DataFrame(columns=["y", "target_start"]), [], 1)
+    assert q.empty
+
+
 def test_status_unavailable_without_library(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     assert [s.status() for s in oe.specs()] == ["unavailable"] * 3
@@ -179,15 +185,15 @@ def test_publication_switch_untouched():
 @pytest.mark.skipif(not HAS_OPENSTEF, reason="OpenSTEF not installed (installed in the OpenSTEF workflow)")
 @pytest.mark.parametrize("kind", ["xgboost", "lgbm"])
 def test_real_openstef_quantiles_on_tournament_rows(kind):
-    y = hourly(14)
+    y = hourly(22)  # >= 400 training rows, so the 25 % conformal hold-out reaches 100 rows
     X = tournament.design(y, 6)
-    fold = tournament.folds(X)[-1]
+    fold = [f for f in tournament.folds(X) if len(f.test.dropna(subset=["y", "lag1"])) >= 12][-1]
     tr, te = fold.train.dropna(subset=["y", "lag1"]), fold.test.dropna(subset=["y", "lag1"])
     feats = [c for c in X.columns if c not in ("y", "target_start")]
     q = oe.fit_predict_quantiles(kind, tr, te, feats, 6)
     assert list(q.index) == list(te.index) and q[["q10", "q50", "q90"]].notna().all().all()
     assert (q.q10 <= q.q50).all() and (q.q50 <= q.q90).all() and (q.q10 >= 0).all()
-    assert bool(q["calibrated"].iloc[0])  # 8+ days of rows: a conformal hold-out exists
+    assert bool(q["calibrated"].iloc[0])  # a conformal hold-out of >= 100 rows exists
     mae = float((q.q50 - te["y"]).abs().mean())
     assert mae < 20  # a regular daily cycle with 3 MW noise is learnable
 
@@ -209,3 +215,45 @@ def test_fixture_report_is_consistent():
     for v in rep["variants"].values():
         for r in v.get("scores", []):
             assert r["evidence"] in ("sufficient", "insufficient_evidence")
+
+
+@pytest.mark.parametrize("lang", ["ka", "en"])
+def test_page_section_shows_status_accuracy_and_no_forecast_values(lang):
+    from test_forecast_page import run
+    from i18n import tr
+    at, calls = run(lang)
+    text = " ".join(m.value for m in at.markdown) + " ".join(s.value for s in at.subheader)
+    assert tr("os_title", lang) in text and tr("os_status_experimental", lang) in text
+    assert "evaluation/openstef.json" in calls and "evaluation/latest.csv" not in calls
+    tables = [d.value for d in at.dataframe]
+    comparison = next(t for t in tables if tr("fc_col_indep", lang) in t.columns and
+                      any("OpenSTEF" in str(m) for m in t[tr("fc_col_model", lang)]))
+    assert {"MAE, MW", "RMSE, MW", "Bias, MW"} <= set(comparison.columns)
+    assert any(str(m).startswith("OpenSTEF") for m in comparison[tr("fc_col_model", lang)])
+    assert "lightgbm" in set(comparison[tr("fc_col_model", lang)])  # existing model on the same cases
+    band = next(t for t in tables if tr("os_coverage", lang) in t.columns)
+    assert set(band[tr("os_band_ok", lang)]) == {tr("os_no", lang)}  # no interval validated on real data
+
+
+def test_selected_model_rule_is_lowest_mean_mae_on_common_horizons():
+    import forecast_page
+    rep = json.loads((Path(__file__).parent / "fixtures" / "forecast" / "openstef.json").read_text())
+    summ = forecast_page.openstef_summary(rep, None)
+    rows = [r for r in rep["variants"]["icon_openmeteo_local_weather"]["scores"] if r["model_id"].startswith("openstef_")]
+    df = pd.DataFrame(rows)
+    assert summ["selected"]["variant"] == "icon_openmeteo_local_weather"
+    assert summ["selected"]["model_id"] == df.groupby("model_id")["mae"].mean().idxmin()
+    assert summ["status"] == "experimental" and summ["validated_bands"] == []
+
+
+@pytest.mark.skipif(not HAS_OPENSTEF or not __import__("os").environ.get("OPENSTEF_CHRONOS_TEST"),
+                    reason="needs OpenSTEF and the cached Chronos-2 weights (set OPENSTEF_CHRONOS_TEST=1)")
+def test_real_chronos2_uses_only_history_before_issue():
+    y = hourly(10)
+    issues = pd.DatetimeIndex([pd.Timestamp(T0 + timedelta(days=8, hours=k)) for k in (0, 5)])
+    q = oe.chronos_quantiles(y, issues, 6)
+    poisoned = y.copy()
+    poisoned[poisoned.index >= issues[0]] = 1e4  # values after the first issue must not matter for it
+    q2 = oe.chronos_quantiles(poisoned, issues[:1], 6)
+    assert q.notna().all().all() and np.allclose(q.iloc[0].to_numpy(), q2.iloc[0].to_numpy(), atol=1e-3)
+    assert (q.q10 <= q.q50).all() and (q.q50 <= q.q90).all()

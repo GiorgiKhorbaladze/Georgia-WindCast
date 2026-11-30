@@ -157,6 +157,8 @@ def fit_predict_quantiles(kind: str, train: pd.DataFrame, test: pd.DataFrame, fe
                           horizon: int, calibrate: bool = True) -> pd.DataFrame:
     """Train on ``train`` rows, predict ``test`` rows (tournament design rows indexed by issue time).
     Returns columns q10, q50, q90 (+ ``calibrated``) aligned to ``test``; NaN where no value."""
+    if test.empty:
+        return pd.DataFrame(columns=["q10", "q50", "q90", "calibrated"], index=test.index, dtype=float)
     tr = train.dropna(subset=["y"]).sort_values("target_start")
     if len(tr) < MIN_TRAIN_ROWS:
         raise InsufficientData(f"{len(tr)} training rows < {MIN_TRAIN_ROWS}")
@@ -350,7 +352,7 @@ def issue(y: pd.Series, issue_t: pd.Timestamp, cutoff, issued, weather=None, kin
             if start < cutoff or start + timedelta(hours=1) <= issued:
                 continue  # already observed or already over at issue time: never issued
             band = bool(validated.get(model_id, {}).get(str(h), {}).get("validated"))
-            uses_weather = kind != "chronos2" and any(c not in T.BASE_FEATURES for c in feats)
+            uses_weather = kind != "chronos2" and bool(windspeed(row).notna().any())
             records.append(ForecastRecord(model_id, MODEL_VERSION, FEATURE_VERSION, "1h", issued, cutoff,
                                           weather_run if uses_weather else None, start, start + timedelta(hours=1), round(float(q["q50"]), 4),
                                           round(float(q["q10"]), 4) if band else None,
