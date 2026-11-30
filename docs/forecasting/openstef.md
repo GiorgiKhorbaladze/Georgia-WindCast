@@ -45,7 +45,21 @@ It goes through OpenSTEF's `WindPowerFeatureAdder` and is used where known, neve
 
 ### Live issue
 
-- **When:** every 6 h, for hours 1-48.
+- **When:** every 6 h, for hours 1-48. The issue runs before the daily evaluation.
+- **Timing (QA W76-1):** `issued_at` is read after the forecasts are computed. Hours already over
+  by then are dropped and reported.
+- **Inputs (W76-3):** `weather_run_utc` is the as-of run the features actually used.
+  `inputs_sha256` hashes a manifest of:
+  - the full GSE snapshot up to the cutoff;
+  - every weather run available by the issue hour (run, retrieved, payload SHA-256);
+  - the model, feature, OpenSTEF and Chronos versions.
+- **Outcomes (W76-4):** every (model, hour) is recorded as issued, expired, insufficient data or
+  error. An attempt is:
+  - success, when every hour is issued or expired;
+  - partial, when hours are still missing;
+  - failed, when no record was written. This exits 2; the workflow still commits the status.
+- **Retries (W76-4):** at the same cutoff, up to 4 attempts retry only the missing, still-future
+  hours. Existing ledger rows are never rewritten.
 - **Data cutoff:** the same cutoff as the baselines (`state.json`), so live scoring has common
   cases with persistence.
 - **Records:** written to the append-only ledger under the existing contract (`1h` cadence). Hours
@@ -86,7 +100,7 @@ calibration.
 An interval is written to the ledger and shown only where the out-of-sample coverage is within
 0.05 of 0.80 on at least 200 cases.
 
-## Results (local run on the real archive, 30.11.2026)
+## Results (local run on the real archive, 30.11.2026, after QA fixes W76-1..5)
 
 **Data:**
 
@@ -96,29 +110,35 @@ An interval is written to the ledger and shown only where the out-of-sample cove
 
 All values below are MAE in MW, with skill against persistence and its 90 % day-block CI.
 
-| Horizon | Persistence | Best existing | OpenSTEF LightGBM + weather | OpenSTEF XGBoost + weather | OpenSTEF Chronos-2 |
+| Horizon | Persistence | Best existing | OpenSTEF LightGBM | OpenSTEF XGBoost | OpenSTEF Chronos-2 |
 |---|---|---|---|---|---|
-| 1 h | 11.6 | ridge 11.9 (−0.02) | 14.0 (−0.21 [−0.38, −0.06]) | 15.5 (−0.34) | 15.5 (−0.34 [−0.58, −0.13]) |
-| 3 h | 26.2 | ridge 27.3 | 30.8 (−0.18 [−0.40, −0.02]) | 35.9 (−0.37) | **25.9** (+0.01 [−0.11, +0.11]) |
-| 6 h | 42.2 | ridge 42.3 | 43.5 (−0.03 [−0.30, +0.17]) | 50.6 (−0.20) | **37.9** (+0.10 [−0.04, +0.22]) |
-| 24 h | 60.0 | ridge 54.9 (+0.09) | 57.8 (+0.04 [−0.19, +0.20]) | 64.1 (−0.07) | **53.9** (+0.10 [−0.04, +0.24]) |
-| 48 h | 80.7 | **LightGBM 51.9** (+0.36 [+0.17, +0.53]) | 62.1 (+0.23 [+0.04, +0.41]) | 66.0 (+0.18) | 60.1 (+0.26 [+0.06, +0.44]) |
+| 1 h | 11.6 | ridge 11.9 (−0.02) | 14.0 (−0.20 [−0.37, −0.05]) | 15.9 (−0.37) | 15.5 (−0.34 [−0.58, −0.13]) |
+| 3 h | 26.2 | ridge 27.3 | 32.5 (−0.24) | 38.9 (−0.49) | **25.9** (+0.01 [−0.11, +0.11]) |
+| 6 h | 42.2 | ridge 42.3 | 48.6 (−0.15) | 54.9 (−0.30) | **37.9** (+0.10 [−0.04, +0.22]) |
+| 24 h | 60.0 | ridge 54.9 (+0.09) | 71.3 (−0.19) | 71.6 (−0.19) | **53.9** (+0.10 [−0.04, +0.24]) |
+| 48 h | 80.7 | **LightGBM 51.9** (+0.36 [+0.15, +0.52]) | 66.0 (+0.18 [−0.02, +0.37]) | 67.0 (+0.17) | 60.1 (+0.26 [+0.06, +0.44]) |
+
+**Weather.** The tournament uses a weather column only if it is known for at least 80 % of the
+training rows. With 9 of 31 days covered, no column passes. OpenSTEF now obeys the same rule
+(QA W76-2), so its "+ weather" variant is identical to GSE-only today.
+
+An earlier draft reported a weather benefit, for example LightGBM at 24 h: 57.8 MW against 71.3 MW
+without weather. That figure bypassed this rule, so it was not a like-for-like comparison and has
+been withdrawn. Weather columns enter automatically once they cover 80 % of the training rows.
+Because the training window grows with the archive, this needs a long as-of weather record.
 
 Bias (MW), from the same run:
 
 - Chronos-2: −11 to −35, consistently low.
-- OpenSTEF LightGBM + weather: −2 to −10.
+- OpenSTEF LightGBM: −7 to +0.4.
 - Existing tree models at 24-48 h: about −20.
-
-GSE-only OpenSTEF XGBoost and LightGBM were worse than with weather. Examples: LightGBM at 24 h was
-71.3 MW without weather against 57.8 MW with it. Full tables are in `evaluation/openstef.json`.
 
 **P10-P90 coverage** (target 80 %):
 
 | Model | Coverage |
 |---|---|
-| OpenSTEF XGBoost | 11-35 % |
-| OpenSTEF LightGBM | 30-52 % |
+| OpenSTEF XGBoost | 13-35 % |
+| OpenSTEF LightGBM | 30-51 % |
 | Chronos-2 | 51-57 % |
 
 No interval is validated, so none is written or shown.
@@ -126,11 +146,9 @@ No interval is validated, so none is written or shown.
 **Reading:**
 
 - No OpenSTEF model has a skill interval above 0 at 1-24 h.
-- At 48 h, Chronos-2 and LightGBM + weather beat persistence, but the existing LightGBM/CatBoost
-  are better still.
+- At 48 h, Chronos-2 beats persistence (CI above 0), but the existing LightGBM and CatBoost are
+  better.
 - Chronos-2 has the lowest MAE at 3-24 h, but its CI includes 0 and its bias is large.
-- Weather coverage is short (9 of 31 days). The weather benefit should be re-checked as runs
-  accumulate.
 - These are backtest numbers, which never count for the publication gate. Live evidence starts
   with the first scheduled run.
 
@@ -142,8 +160,8 @@ All on the free GitHub runner (4 vCPU); no GPU and no paid API.
 |---|---|
 | Install | about 640 MB virtual environment; with `onnxruntime` about 770 MB |
 | Chronos-2 small weights | 112 MB from the public HuggingFace Hub, Apache-2.0, pinned revision |
-| Daily comparison (local, 4 cores) | about 11 min |
-| 48 h issue | about 80 s |
+| 48 h issue (runs first) | about 85 s |
+| Daily comparison (local, 4 cores) | about 10-11 min |
 | Workflow timeout | 50 min |
 | Streamlit | runs nothing; it reads one JSON file |
 

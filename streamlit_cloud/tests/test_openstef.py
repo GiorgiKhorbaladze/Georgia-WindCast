@@ -334,19 +334,23 @@ def _data(tmp_path, days=12):
 @pytest.fixture
 def engine(monkeypatch):
     """Offline stand-ins for the model calls; the orchestration under test is the real cmd_openstef."""
-    calls = {"fit": [], "chronos": [], "eval": [], "fail": set()}
+    calls = {"fit": [], "chronos": [], "eval": [], "fail": set(), "short": set()}
     monkeypatch.setattr(oe, "available", lambda: True)
 
     def fit(kind, train, test, feats, h, calibrate=True):
         calls["fit"].append((kind, h))
         if kind in calls["fail"]:
             raise RuntimeError("model failure")
+        if h in calls["short"]:
+            raise InsufficientData("not enough history for this horizon")
         return pd.DataFrame({"q10": [1.0], "q50": [2.0], "q90": [3.0], "calibrated": [False]}, index=test.index)
 
     def chronos(y, issues, h, **k):
         calls["chronos"].append(h)
         if "chronos2" in calls["fail"]:
             raise RuntimeError("onnx failure")
+        if h in calls["short"]:
+            raise InsufficientData("not enough history for this horizon")
         return pd.DataFrame({"q10": [1.0], "q50": [2.0], "q90": [3.0]}, index=issues)
 
     def run(obs, specs=None, weather=None, horizons=(), log=None):
@@ -358,11 +362,7 @@ def engine(monkeypatch):
     monkeypatch.setattr(oe, "chronos_quantiles", chronos)
     from forecasting import tournament as T
     monkeypatch.setattr(T, "run", run)
-    monkeypatch.setattr(oe, "ISSUE_HORIZONS", (1, 2, 3, 6))
-    import inspect
-    monkeypatch.setattr(oe.issue, "__defaults__", tuple(
-        (1, 2, 3, 6) if p.name == "horizons" else p.default
-        for p in inspect.signature(oe.issue).parameters.values() if p.default is not inspect.Parameter.empty))
+    monkeypatch.setattr(oe, "ISSUE_HORIZONS", (1, 2, 3, 6, 24))
     return calls
 
 
@@ -463,7 +463,8 @@ def test_real_cmd_openstef_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "OPENSTEF_HORIZONS", (1, 6))
     kinds = ("xgboost", "lgbm", "chronos2") if os.environ.get("OPENSTEF_CHRONOS_TEST") else ("xgboost", "lgbm")
     real_issue = oe.issue
-    monkeypatch.setattr(oe, "issue", lambda *a, **k: real_issue(*a, **{**k, "kinds": kinds, "horizons": (2, 6, 24)}))
+    monkeypatch.setattr(oe, "ISSUE_HORIZONS", (2, 6, 24))
+    monkeypatch.setattr(oe, "issue", lambda *a, **k: real_issue(*a, **{**k, "kinds": kinds}))
     if not os.environ.get("OPENSTEF_CHRONOS_TEST"):
         monkeypatch.setattr(oe, "specs", lambda: [oe.OpenstefXgb(), oe.OpenstefLgbm()])
     import time
@@ -478,3 +479,53 @@ def test_real_cmd_openstef_end_to_end(tmp_path, monkeypatch):
     rep = json.loads((out / "evaluation" / "openstef.json").read_text())
     scored = {r["model_id"] for r in rep["variants"]["gse_only"]["scores"]}
     assert {"persistence", "openstef_xgboost", "openstef_lgbm"} <= scored
+
+
+
+def test_w76_4_insufficient_horizon_within_each_model_is_partial_and_recovered(tmp_path, engine):
+    from forecasting import ledger, run
+    data, out, cutoff = _data(tmp_path)
+    now = cutoff + timedelta(minutes=5)
+    engine["short"].add(24)  # every model: short horizons fine, 24 h lacks training history
+    res = run.cmd_openstef(data, out, now, clock=lambda: now)
+    rep = json.loads((out / "evaluation" / "openstef.json").read_text())
+    assert res["issue"]["status"] == "partial" and not res["failed"]
+    for m in ("openstef_xgboost", "openstef_lgbm", "openstef_chronos2"):
+        assert rep["issue"]["missing_keys"][m] == [24]
+        assert rep["issue_attempt"]["models"][m]["insufficient"] == [24] and rep["issue_attempt"]["models"][m]["errors"] == 0
+    first = {r.key for r in ledger.read_all(out)}
+    engine["short"].clear()  # history backfilled, cutoff unchanged
+    engine["fit"].clear()
+    engine["chronos"].clear()
+    res2 = run.cmd_openstef(data, out, now + timedelta(hours=6), clock=lambda: now + timedelta(minutes=1))
+    assert res2["issue"]["status"] == "success"
+    assert set(engine["fit"]) == {("xgboost", 24), ("lgbm", 24)} and engine["chronos"] == [24]  # only missing keys
+    keys = {r.key for r in ledger.read_all(out)}
+    assert first < keys and len(keys - first) == 3  # prior rows preserved; one new row per model
+    res3 = run.cmd_openstef(data, out, now + timedelta(hours=12), clock=lambda: now + timedelta(minutes=2))
+    assert res3["issue"] == "no new cutoff" and {r.key for r in ledger.read_all(out)} == keys
+
+
+def test_w76_4_retries_are_bounded_and_expired_keys_do_not_cause_retries(tmp_path, engine):
+    from forecasting import run
+    data, out, cutoff = _data(tmp_path)
+    now = cutoff + timedelta(minutes=5)
+    engine["short"].add(24)  # never recovers
+    results = [run.cmd_openstef(data, out, now + timedelta(hours=6 * k), clock=lambda: now)["issue"]
+               for k in range(run.OPENSTEF_MAX_ATTEMPTS + 2)]
+    assert [r["status"] for r in results[:run.OPENSTEF_MAX_ATTEMPTS]] == ["partial"] * run.OPENSTEF_MAX_ATTEMPTS
+    assert all(str(r).startswith("retry limit reached") for r in results[run.OPENSTEF_MAX_ATTEMPTS:])
+    rep = json.loads((out / "evaluation" / "openstef.json").read_text())
+    assert rep["issue"]["attempts"] == run.OPENSTEF_MAX_ATTEMPTS and rep["issue"]["missing_keys"]["openstef_lgbm"] == [24]
+
+
+def test_w76_4_horizon_expired_at_completion_counts_as_accounted(tmp_path, engine):
+    from forecasting import run
+    data, out, cutoff = _data(tmp_path)
+    now = cutoff + timedelta(minutes=5)
+    # forecasts ready 2 h 10 min after the cutoff: hours 2 and 3 are over, 6 and 24 still issued
+    res = run.cmd_openstef(data, out, now, clock=lambda: cutoff + timedelta(hours=2, minutes=10))
+    rep = json.loads((out / "evaluation" / "openstef.json").read_text())
+    assert res["issue"]["status"] == "success"
+    assert all(set(v) >= {1, 2} for v in rep["issue"]["expired_keys"].values())
+    assert all(v == [] for v in rep["issue"]["missing_keys"].values())

@@ -329,17 +329,20 @@ def issue(y: pd.Series, issue_t: pd.Timestamp, cutoff, clock, weather=None, kind
     for kind in kinds:
         model_id = f"openstef_{kind}"
         notes: list[str] = []
-        errors = 0
+        errored: list[int] = []
+        insufficient: list[int] = []
         for h in horizons:
             if h in skip.get(model_id, set()):
                 continue
             try:
                 X = T.design(y, h, weather)
                 if issue_t not in X.index:
+                    insufficient.append(h)
                     notes.append(f"h={h}: no feature row at issue hour")
                     continue
                 row = X.loc[[issue_t]]
                 if row["lag1"].isna().any():
+                    insufficient.append(h)
                     notes.append(f"h={h}: last hour incomplete")
                     continue
                 train = X[(X["target_start"] + pd.Timedelta(hours=1) <= issue_t)].dropna(subset=["y", "lag1"])
@@ -352,26 +355,28 @@ def issue(y: pd.Series, issue_t: pd.Timestamp, cutoff, clock, weather=None, kind
                     q = fit_predict_quantiles(kind, train, row, feats, h).iloc[0]
                     uses_weather = any(c not in T.BASE_FEATURES for c in feats) and \
                         bool(row[[c for c in feats if c not in T.BASE_FEATURES]].notna().any(axis=None))
-            except InsufficientData as exc:
+            except InsufficientData as exc:  # a data limit, not an error; still an unfilled key
+                insufficient.append(h)
                 notes.append(f"h={h}: {exc}")
                 continue
             except Exception as exc:  # one failing horizon never stops the others
-                errors += 1
+                errored.append(h)
                 notes.append(f"h={h}: error {type(exc).__name__}")
                 log(f"{model_id} h={h}: {exc}")
                 continue
             if not np.isfinite(q["q50"]):
-                errors += 1
+                errored.append(h)
                 notes.append(f"h={h}: non-finite")
                 continue
             preds.append((model_id, h, q, uses_weather))
-        report["models"][model_id] = {"notes": notes[:20], "errors": errors}
+        report["models"][model_id] = {"notes": notes[:20], "errors": len(errored), "errored": errored,
+                                      "insufficient": insufficient, "expired_before_ready": []}
     issued = clock()  # forecasts are complete only now
     records = []
     for model_id, h, q, uses_weather in preds:
         start = (issue_t + pd.Timedelta(hours=h - 1)).to_pydatetime()
         if start < cutoff or start + timedelta(hours=1) <= issued:
-            report["models"][model_id].setdefault("expired_before_ready", []).append(h)
+            report["models"][model_id]["expired_before_ready"].append(h)
             continue  # already observed, or already over when the forecast became available
         band = bool(validated.get(model_id, {}).get(str(h), {}).get("validated"))
         records.append(ForecastRecord(model_id, MODEL_VERSION, FEATURE_VERSION, "1h", issued, cutoff,

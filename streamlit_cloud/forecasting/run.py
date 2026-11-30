@@ -266,6 +266,7 @@ def cmd_tournament(data_dir: Path, out: Path, now: datetime) -> dict:
 
 
 OPENSTEF_ISSUE_EVERY = timedelta(hours=5)  # workflow runs every 6 h
+OPENSTEF_MAX_ATTEMPTS = 4  # per cutoff: the first issue plus at most 3 retries of still-missing future keys
 OPENSTEF_EVAL_EVERY = timedelta(hours=20)
 OPENSTEF_HORIZONS = (1, 3, 6, 24, 48)
 
@@ -336,6 +337,8 @@ def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = Fa
             result["issue"] = "no complete hour"
         elif same and prev.get("status") == "success":
             result["issue"] = "no new cutoff"
+        elif same and int(prev.get("attempts", 1)) >= OPENSTEF_MAX_ATTEMPTS:
+            result["issue"] = f"retry limit reached ({prev.get('status')})"
         elif prev.get("cutoff") and datetime.fromisoformat(prev["cutoff"]) > cutoff:
             result["issue"] = "cutoff older than the last issue"
         else:
@@ -346,22 +349,31 @@ def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = Fa
             chronos_iv = ((rep.get("intervals") or {}).get("gse_only") or {}).get("openstef_chronos2")
             if chronos_iv:
                 validated["openstef_chronos2"] = chronos_iv
-            skip = {m: set(hs) for m, hs in (prev.get("issued_keys") or {}).items()} if same else {}
+            done = {m: set(prev.get("issued_keys", {}).get(m, [])) | set(prev.get("expired_keys", {}).get(m, []))
+                    for m in set(prev.get("issued_keys", {})) | set(prev.get("expired_keys", {}))} if same else {}
+            horizons = tuple(oe.ISSUE_HORIZONS)
             recs, irep = oe.issue(y[y.index < issue_t], issue_t, cutoff, clock, weather=weather,
                                   validated=validated, weather_run=run.run_utc if run else None,
-                                  inputs_sha256=digest, skip=skip)
+                                  inputs_sha256=digest, skip=done, horizons=horizons)
             added = ledger.append(out, recs)
-            keys = {m: sorted(set(skip.get(m, set())) | set(v["issued_hours"])) for m, v in irep["models"].items()}
-            errors = sum(v["errors"] for v in irep["models"].values())
-            status = "failed" if not any(keys.values()) else ("partial" if errors or not all(keys.values())
-                                                              else "success")
+            # Outcome per (model, horizon): issued, expired (over before it could be issued: never
+            # retried), insufficient data or error (both still missing: retried while in the future).
+            issued_keys = {m: sorted(set(prev.get("issued_keys", {}).get(m, []) if same else [])
+                                     | set(v["issued_hours"])) for m, v in irep["models"].items()}
+            expired_keys = {m: sorted(set(prev.get("expired_keys", {}).get(m, []) if same else [])
+                                      | set(v["expired_before_ready"])) for m, v in irep["models"].items()}
+            missing = {m: sorted(set(horizons) - set(issued_keys[m]) - set(expired_keys[m])) for m in irep["models"]}
+            ever = any(issued_keys.values())
+            status = "success" if ever and not any(missing.values()) else ("partial" if ever else "failed")
+            attempts = int(prev.get("attempts", 0)) + 1 if same else 1
             attempt = {"attempted_at": now.isoformat(), "status": status, "cutoff": cutoff.isoformat(),
-                       "records": added, "seconds": round(time.monotonic() - t0), **irep,
+                       "records": added, "attempts": attempts, "missing_keys": missing,
+                       "seconds": round(time.monotonic() - t0), **irep,
                        "weather_run_used": run.run_utc.isoformat() if run else None,
                        "inputs_sha256": digest, "inputs": manifest}
             rep["issue_attempt"] = attempt
-            if added or (same and any(keys.values())):  # state advances only with durable records
-                rep["issue"] = {**attempt, "issued_keys": keys}
+            if ever:  # state advances only with durable records
+                rep["issue"] = {**attempt, "issued_keys": issued_keys, "expired_keys": expired_keys}
             result["issue"] = {"status": status, "records": added, "cutoff": cutoff.isoformat()}
             result["failed"] = status == "failed"
         rep_path.write_text(json.dumps(rep, indent=1, default=str) + "\n")  # durable before the long evaluation
