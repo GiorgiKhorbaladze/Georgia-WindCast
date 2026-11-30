@@ -1,0 +1,2141 @@
+{
+ "attempts_by_cutoff": {
+  "2026-11-30T11:27:00+00:00": 1
+ },
+ "issue_attempt": {
+  "attempted_at": "2026-11-30T11:56:31+00:00",
+  "status": "success",
+  "cutoff": "2026-11-30T11:27:00+00:00",
+  "records": 141,
+  "attempts": 1,
+  "missing_keys": {
+   "openstef_xgboost": [],
+   "openstef_lgbm": [],
+   "openstef_chronos2": []
+  },
+  "seconds": 56,
+  "models": {
+   "openstef_xgboost": {
+    "notes": [],
+    "errored": [],
+    "insufficient": [],
+    "expired_before_ready": [
+     1
+    ],
+    "errors": 0,
+    "issued_hours": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48
+    ]
+   },
+   "openstef_lgbm": {
+    "notes": [],
+    "errored": [],
+    "insufficient": [],
+    "expired_before_ready": [
+     1
+    ],
+    "errors": 0,
+    "issued_hours": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48
+    ]
+   },
+   "openstef_chronos2": {
+    "notes": [],
+    "errored": [],
+    "insufficient": [],
+    "expired_before_ready": [
+     1
+    ],
+    "errors": 0,
+    "issued_hours": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48
+    ]
+   }
+  },
+  "issue_hour": "2026-11-30T11:00:00+00:00",
+  "issued_at": "2026-11-30T11:57:27+00:00",
+  "weather_run_used": "2026-11-30T00:00:00+00:00",
+  "inputs_sha256": "acf826cef335cec00ae0aa12ea550c8f1b5a6c132eb75f0878fae2eca7b5d542",
+  "inputs": {
+   "gse_sha256": "31b3d285f9388d74e841fc17b3b59a60ad76704e553c3cfbb28035886a93cbd2",
+   "gse_first": "2026-10-30T10:33:00+00:00",
+   "gse_cutoff": "2026-11-30T11:27:00+00:00",
+   "weather_runs": [
+    {
+     "run": "2026-11-21T00:00:00+00:00",
+     "retrieved": "2026-11-21T06:31:09+00:00",
+     "sha256": "95da25ddbcb59f150da30de75c8a01c2a19035926f4cb75daee0500249c4da86"
+    },
+    {
+     "run": "2026-11-21T06:00:00+00:00",
+     "retrieved": "2026-11-21T09:31:14+00:00",
+     "sha256": "2a85fc51f5b7c73709d1820e430ff96021b9118a06e25e843ad9c690cdbfc53f"
+    },
+    {
+     "run": "2026-11-21T12:00:00+00:00",
+     "retrieved": "2026-11-21T16:31:14+00:00",
+     "sha256": "ab3f4c6442ab34cedc77e01b475717d7210dc341981d11a5dc3d420aeb71ed31"
+    },
+    {
+     "run": "2026-11-21T18:00:00+00:00",
+     "retrieved": "2026-11-21T22:46:01+00:00",
+     "sha256": "b27b83d63ffff89237a084be34b5e466d58627314d70561a65e7585621508a4b"
+    },
+    {
+     "run": "2026-11-22T00:00:00+00:00",
+     "retrieved": "2026-11-22T04:01:16+00:00",
+     "sha256": "5a8aa8b8ab7edba04adf2e0dcee92b65b56d24ae48bed443bb01635a9cf06b48"
+    },
+    {
+     "run": "2026-11-22T06:00:00+00:00",
+     "retrieved": "2026-11-22T10:46:15+00:00",
+     "sha256": "0fd5d4c413d63c454f7a24b62279fcc803a65b55d649dc11b7f3539ba2557164"
+    },
+    {
+     "run": "2026-11-22T12:00:00+00:00",
+     "retrieved": "2026-11-22T17:01:15+00:00",
+     "sha256": "e3c2e996095b40a48efd8b21632e85e677c8a321a031d8358c61547508290a81"
+    },
+    {
+     "run": "2026-11-22T18:00:00+00:00",
+     "retrieved": "2026-11-22T23:01:16+00:00",
+     "sha256": "780f097f00c45c120f553c6674b6f97edc80eadc6eef9b06281fd0e9179ff7dd"
+    },
+    {
+     "run": "2026-11-23T00:00:00+00:00",
+     "retrieved": "2026-11-23T04:45:53+00:00",
+     "sha256": "05e3aaac5f988a85b9c03ef0b0e5bf6dbe8ee168b3c90d275d5422a2b606fbda"
+    },
+    {
+     "run": "2026-11-23T06:00:00+00:00",
+     "retrieved": "2026-11-23T11:16:21+00:00",
+     "sha256": "849bb98a5d652084491c6b66fa72efd3ff18fee9b8bc1e341dfbe7a095096a21"
+    },
+    {
+     "run": "2026-11-23T12:00:00+00:00",
+     "retrieved": "2026-11-23T17:01:25+00:00",
+     "sha256": "928fb780cda33b193397f4ed756a4d80f9584c36eda644ced6afe6c0fbe1d2f7"
+    },
+    {
+     "run": "2026-11-23T18:00:00+00:00",
+     "retrieved": "2026-11-23T21:45:55+00:00",
+     "sha256": "c101d0121dbe2dbcb6e703600bde65c4cc64198b251599392e68ac0c820e5961"
+    },
+    {
+     "run": "2026-11-24T00:00:00+00:00",
+     "retrieved": "2026-11-24T05:15:57+00:00",
+     "sha256": "5d9d7fe8cbba5ee1aaa47f10d023c8c977ff4abad5522b5d6193641d915dbdf3"
+    },
+    {
+     "run": "2026-11-24T06:00:00+00:00",
+     "retrieved": "2026-11-24T09:46:01+00:00",
+     "sha256": "5efa1da8beefb655e1ca7982652ad3b22917234088e45920481a0bde2bb151a8"
+    },
+    {
+     "run": "2026-11-24T12:00:00+00:00",
+     "retrieved": "2026-11-24T17:01:22+00:00",
+     "sha256": "8628633f2b43f85da72125b898ee4d19525c89d3625b2b6d0c7857e0fa8e57c0"
+    },
+    {
+     "run": "2026-11-24T18:00:00+00:00",
+     "retrieved": "2026-11-24T21:45:57+00:00",
+     "sha256": "1e6ce980618bd6dc6ab1275563360a8dee28caed0f762bcaa62481194e851bca"
+    },
+    {
+     "run": "2026-11-25T00:00:00+00:00",
+     "retrieved": "2026-11-25T05:01:14+00:00",
+     "sha256": "79561a8d1077dd892873292534c2287066f8e84fee426618cc333186f865e7c6"
+    },
+    {
+     "run": "2026-11-25T06:00:00+00:00",
+     "retrieved": "2026-11-25T09:45:55+00:00",
+     "sha256": "08906046862f3abd5c4ffe50b4c98744ef4d30f92dacc3f52b66e26e6e9c6cf3"
+    },
+    {
+     "run": "2026-11-25T12:00:00+00:00",
+     "retrieved": "2026-11-25T17:16:08+00:00",
+     "sha256": "56c4e43b4aee0d54baa4c0f51f124e36b3e78e780a72f0bea3c3a2154155bdf6"
+    },
+    {
+     "run": "2026-11-25T18:00:00+00:00",
+     "retrieved": "2026-11-25T22:15:56+00:00",
+     "sha256": "8238983f992a399eaffcc62653b4ed719782abd3136dba52bbc108bba5840604"
+    },
+    {
+     "run": "2026-11-26T00:00:00+00:00",
+     "retrieved": "2026-11-26T05:31:09+00:00",
+     "sha256": "725c8f2c846460e6120de7b46efc17ba86adcc4f473ae5f63935e94437080c02"
+    },
+    {
+     "run": "2026-11-26T06:00:00+00:00",
+     "retrieved": "2026-11-26T11:01:13+00:00",
+     "sha256": "a90f5f5b0a4659993b4c411359af931465bfcd31158aaf4f5475aa70e461c220"
+    },
+    {
+     "run": "2026-11-26T12:00:00+00:00",
+     "retrieved": "2026-11-26T17:16:04+00:00",
+     "sha256": "493d2cf08f7d3a55f34d12726d1986bf595eec6248ed1ec7a9cd7cbd571bda21"
+    },
+    {
+     "run": "2026-11-26T18:00:00+00:00",
+     "retrieved": "2026-11-26T23:01:13+00:00",
+     "sha256": "ddbbf367dc04bafcb5abf28b8ea585e0e9986eafdf8cc0b94392a052caeccee1"
+    },
+    {
+     "run": "2026-11-27T00:00:00+00:00",
+     "retrieved": "2026-11-27T07:01:20+00:00",
+     "sha256": "4d66187def9522b070dac1a7d6282d8e5eab5e0f23c70c58c60cb4f34187ede2"
+    },
+    {
+     "run": "2026-11-27T06:00:00+00:00",
+     "retrieved": "2026-11-27T10:01:28+00:00",
+     "sha256": "c7fd49cca57f866399e63da409996174f3dd4e9d208137d718a5d90ccf698a3e"
+    },
+    {
+     "run": "2026-11-27T12:00:00+00:00",
+     "retrieved": "2026-11-27T16:31:07+00:00",
+     "sha256": "a3d3ddec5202eeed60ddc3bdfd04bbfa287592896f85c586c71749b5e9587eb6"
+    },
+    {
+     "run": "2026-11-27T18:00:00+00:00",
+     "retrieved": "2026-11-27T21:40:59+00:00",
+     "sha256": "ba96aec5859d1f90ce476ca39585429b1445b060d3f1462dc717da7020cb17b7"
+    },
+    {
+     "run": "2026-11-28T00:00:00+00:00",
+     "retrieved": "2026-11-28T07:31:22+00:00",
+     "sha256": "ac2769616e570cb0c5542c153c44b229ff719b311d55e8bebb767a9bbaf17826"
+    },
+    {
+     "run": "2026-11-28T06:00:00+00:00",
+     "retrieved": "2026-11-28T10:46:18+00:00",
+     "sha256": "31b939e716357227764865168896bd483d7450eab103e0191ac11318aed094b3"
+    },
+    {
+     "run": "2026-11-28T12:00:00+00:00",
+     "retrieved": "2026-11-28T17:31:04+00:00",
+     "sha256": "53fddd8fbe240600e7f0ead04dc6ce71ab1fea4a77d032f82a0304feb5e14e85"
+    },
+    {
+     "run": "2026-11-28T18:00:00+00:00",
+     "retrieved": "2026-11-28T21:46:01+00:00",
+     "sha256": "e0fc5aa5f4bc0411b9b96d15b070c8ad1bd454da318836cc2142f46c5a0ba741"
+    },
+    {
+     "run": "2026-11-29T00:00:00+00:00",
+     "retrieved": "2026-11-29T05:31:08+00:00",
+     "sha256": "3ef542abd1278862b6a096b3701167cf462f27186a19d6325da36ffb088aac6c"
+    },
+    {
+     "run": "2026-11-29T06:00:00+00:00",
+     "retrieved": "2026-11-29T10:48:36+00:00",
+     "sha256": "bc395e5b559f556c0842b4c3575315cd65c9eff4b528d55a5a3718002c8ac90a"
+    },
+    {
+     "run": "2026-11-29T12:00:00+00:00",
+     "retrieved": "2026-11-29T17:59:59+00:00",
+     "sha256": "b44fd2d72936155298946f0998840c6623bdeba61a0b39ebcef8607e5cb7d830"
+    },
+    {
+     "run": "2026-11-29T18:00:00+00:00",
+     "retrieved": "2026-11-29T22:01:14+00:00",
+     "sha256": "dbc6d4929f27930c2f445dd898f8c41852f94fae5ec1bc38e855e1fa972c085e"
+    },
+    {
+     "run": "2026-11-30T00:00:00+00:00",
+     "retrieved": "2026-11-30T05:46:05+00:00",
+     "sha256": "45f165bad48583b462afa6ba0b9b4591c0e41046803796d2193e682a8b3ce099"
+    }
+   ],
+   "model_version": "openstef-4.7.1/1",
+   "feature_version": "tournament-design/asof-icon-east/1",
+   "openstef": "4.7.1",
+   "chronos": "d7743f169215d59270490bfc096bc9454821e8ef"
+  }
+ },
+ "issue": {
+  "attempted_at": "2026-11-30T11:56:31+00:00",
+  "status": "success",
+  "cutoff": "2026-11-30T11:27:00+00:00",
+  "records": 141,
+  "attempts": 1,
+  "missing_keys": {
+   "openstef_xgboost": [],
+   "openstef_lgbm": [],
+   "openstef_chronos2": []
+  },
+  "seconds": 56,
+  "models": {
+   "openstef_xgboost": {
+    "notes": [],
+    "errored": [],
+    "insufficient": [],
+    "expired_before_ready": [
+     1
+    ],
+    "errors": 0,
+    "issued_hours": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48
+    ]
+   },
+   "openstef_lgbm": {
+    "notes": [],
+    "errored": [],
+    "insufficient": [],
+    "expired_before_ready": [
+     1
+    ],
+    "errors": 0,
+    "issued_hours": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48
+    ]
+   },
+   "openstef_chronos2": {
+    "notes": [],
+    "errored": [],
+    "insufficient": [],
+    "expired_before_ready": [
+     1
+    ],
+    "errors": 0,
+    "issued_hours": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48
+    ]
+   }
+  },
+  "issue_hour": "2026-11-30T11:00:00+00:00",
+  "issued_at": "2026-11-30T11:57:27+00:00",
+  "weather_run_used": "2026-11-30T00:00:00+00:00",
+  "inputs_sha256": "acf826cef335cec00ae0aa12ea550c8f1b5a6c132eb75f0878fae2eca7b5d542",
+  "inputs": {
+   "gse_sha256": "31b3d285f9388d74e841fc17b3b59a60ad76704e553c3cfbb28035886a93cbd2",
+   "gse_first": "2026-10-30T10:33:00+00:00",
+   "gse_cutoff": "2026-11-30T11:27:00+00:00",
+   "weather_runs": [
+    {
+     "run": "2026-11-21T00:00:00+00:00",
+     "retrieved": "2026-11-21T06:31:09+00:00",
+     "sha256": "95da25ddbcb59f150da30de75c8a01c2a19035926f4cb75daee0500249c4da86"
+    },
+    {
+     "run": "2026-11-21T06:00:00+00:00",
+     "retrieved": "2026-11-21T09:31:14+00:00",
+     "sha256": "2a85fc51f5b7c73709d1820e430ff96021b9118a06e25e843ad9c690cdbfc53f"
+    },
+    {
+     "run": "2026-11-21T12:00:00+00:00",
+     "retrieved": "2026-11-21T16:31:14+00:00",
+     "sha256": "ab3f4c6442ab34cedc77e01b475717d7210dc341981d11a5dc3d420aeb71ed31"
+    },
+    {
+     "run": "2026-11-21T18:00:00+00:00",
+     "retrieved": "2026-11-21T22:46:01+00:00",
+     "sha256": "b27b83d63ffff89237a084be34b5e466d58627314d70561a65e7585621508a4b"
+    },
+    {
+     "run": "2026-11-22T00:00:00+00:00",
+     "retrieved": "2026-11-22T04:01:16+00:00",
+     "sha256": "5a8aa8b8ab7edba04adf2e0dcee92b65b56d24ae48bed443bb01635a9cf06b48"
+    },
+    {
+     "run": "2026-11-22T06:00:00+00:00",
+     "retrieved": "2026-11-22T10:46:15+00:00",
+     "sha256": "0fd5d4c413d63c454f7a24b62279fcc803a65b55d649dc11b7f3539ba2557164"
+    },
+    {
+     "run": "2026-11-22T12:00:00+00:00",
+     "retrieved": "2026-11-22T17:01:15+00:00",
+     "sha256": "e3c2e996095b40a48efd8b21632e85e677c8a321a031d8358c61547508290a81"
+    },
+    {
+     "run": "2026-11-22T18:00:00+00:00",
+     "retrieved": "2026-11-22T23:01:16+00:00",
+     "sha256": "780f097f00c45c120f553c6674b6f97edc80eadc6eef9b06281fd0e9179ff7dd"
+    },
+    {
+     "run": "2026-11-23T00:00:00+00:00",
+     "retrieved": "2026-11-23T04:45:53+00:00",
+     "sha256": "05e3aaac5f988a85b9c03ef0b0e5bf6dbe8ee168b3c90d275d5422a2b606fbda"
+    },
+    {
+     "run": "2026-11-23T06:00:00+00:00",
+     "retrieved": "2026-11-23T11:16:21+00:00",
+     "sha256": "849bb98a5d652084491c6b66fa72efd3ff18fee9b8bc1e341dfbe7a095096a21"
+    },
+    {
+     "run": "2026-11-23T12:00:00+00:00",
+     "retrieved": "2026-11-23T17:01:25+00:00",
+     "sha256": "928fb780cda33b193397f4ed756a4d80f9584c36eda644ced6afe6c0fbe1d2f7"
+    },
+    {
+     "run": "2026-11-23T18:00:00+00:00",
+     "retrieved": "2026-11-23T21:45:55+00:00",
+     "sha256": "c101d0121dbe2dbcb6e703600bde65c4cc64198b251599392e68ac0c820e5961"
+    },
+    {
+     "run": "2026-11-24T00:00:00+00:00",
+     "retrieved": "2026-11-24T05:15:57+00:00",
+     "sha256": "5d9d7fe8cbba5ee1aaa47f10d023c8c977ff4abad5522b5d6193641d915dbdf3"
+    },
+    {
+     "run": "2026-11-24T06:00:00+00:00",
+     "retrieved": "2026-11-24T09:46:01+00:00",
+     "sha256": "5efa1da8beefb655e1ca7982652ad3b22917234088e45920481a0bde2bb151a8"
+    },
+    {
+     "run": "2026-11-24T12:00:00+00:00",
+     "retrieved": "2026-11-24T17:01:22+00:00",
+     "sha256": "8628633f2b43f85da72125b898ee4d19525c89d3625b2b6d0c7857e0fa8e57c0"
+    },
+    {
+     "run": "2026-11-24T18:00:00+00:00",
+     "retrieved": "2026-11-24T21:45:57+00:00",
+     "sha256": "1e6ce980618bd6dc6ab1275563360a8dee28caed0f762bcaa62481194e851bca"
+    },
+    {
+     "run": "2026-11-25T00:00:00+00:00",
+     "retrieved": "2026-11-25T05:01:14+00:00",
+     "sha256": "79561a8d1077dd892873292534c2287066f8e84fee426618cc333186f865e7c6"
+    },
+    {
+     "run": "2026-11-25T06:00:00+00:00",
+     "retrieved": "2026-11-25T09:45:55+00:00",
+     "sha256": "08906046862f3abd5c4ffe50b4c98744ef4d30f92dacc3f52b66e26e6e9c6cf3"
+    },
+    {
+     "run": "2026-11-25T12:00:00+00:00",
+     "retrieved": "2026-11-25T17:16:08+00:00",
+     "sha256": "56c4e43b4aee0d54baa4c0f51f124e36b3e78e780a72f0bea3c3a2154155bdf6"
+    },
+    {
+     "run": "2026-11-25T18:00:00+00:00",
+     "retrieved": "2026-11-25T22:15:56+00:00",
+     "sha256": "8238983f992a399eaffcc62653b4ed719782abd3136dba52bbc108bba5840604"
+    },
+    {
+     "run": "2026-11-26T00:00:00+00:00",
+     "retrieved": "2026-11-26T05:31:09+00:00",
+     "sha256": "725c8f2c846460e6120de7b46efc17ba86adcc4f473ae5f63935e94437080c02"
+    },
+    {
+     "run": "2026-11-26T06:00:00+00:00",
+     "retrieved": "2026-11-26T11:01:13+00:00",
+     "sha256": "a90f5f5b0a4659993b4c411359af931465bfcd31158aaf4f5475aa70e461c220"
+    },
+    {
+     "run": "2026-11-26T12:00:00+00:00",
+     "retrieved": "2026-11-26T17:16:04+00:00",
+     "sha256": "493d2cf08f7d3a55f34d12726d1986bf595eec6248ed1ec7a9cd7cbd571bda21"
+    },
+    {
+     "run": "2026-11-26T18:00:00+00:00",
+     "retrieved": "2026-11-26T23:01:13+00:00",
+     "sha256": "ddbbf367dc04bafcb5abf28b8ea585e0e9986eafdf8cc0b94392a052caeccee1"
+    },
+    {
+     "run": "2026-11-27T00:00:00+00:00",
+     "retrieved": "2026-11-27T07:01:20+00:00",
+     "sha256": "4d66187def9522b070dac1a7d6282d8e5eab5e0f23c70c58c60cb4f34187ede2"
+    },
+    {
+     "run": "2026-11-27T06:00:00+00:00",
+     "retrieved": "2026-11-27T10:01:28+00:00",
+     "sha256": "c7fd49cca57f866399e63da409996174f3dd4e9d208137d718a5d90ccf698a3e"
+    },
+    {
+     "run": "2026-11-27T12:00:00+00:00",
+     "retrieved": "2026-11-27T16:31:07+00:00",
+     "sha256": "a3d3ddec5202eeed60ddc3bdfd04bbfa287592896f85c586c71749b5e9587eb6"
+    },
+    {
+     "run": "2026-11-27T18:00:00+00:00",
+     "retrieved": "2026-11-27T21:40:59+00:00",
+     "sha256": "ba96aec5859d1f90ce476ca39585429b1445b060d3f1462dc717da7020cb17b7"
+    },
+    {
+     "run": "2026-11-28T00:00:00+00:00",
+     "retrieved": "2026-11-28T07:31:22+00:00",
+     "sha256": "ac2769616e570cb0c5542c153c44b229ff719b311d55e8bebb767a9bbaf17826"
+    },
+    {
+     "run": "2026-11-28T06:00:00+00:00",
+     "retrieved": "2026-11-28T10:46:18+00:00",
+     "sha256": "31b939e716357227764865168896bd483d7450eab103e0191ac11318aed094b3"
+    },
+    {
+     "run": "2026-11-28T12:00:00+00:00",
+     "retrieved": "2026-11-28T17:31:04+00:00",
+     "sha256": "53fddd8fbe240600e7f0ead04dc6ce71ab1fea4a77d032f82a0304feb5e14e85"
+    },
+    {
+     "run": "2026-11-28T18:00:00+00:00",
+     "retrieved": "2026-11-28T21:46:01+00:00",
+     "sha256": "e0fc5aa5f4bc0411b9b96d15b070c8ad1bd454da318836cc2142f46c5a0ba741"
+    },
+    {
+     "run": "2026-11-29T00:00:00+00:00",
+     "retrieved": "2026-11-29T05:31:08+00:00",
+     "sha256": "3ef542abd1278862b6a096b3701167cf462f27186a19d6325da36ffb088aac6c"
+    },
+    {
+     "run": "2026-11-29T06:00:00+00:00",
+     "retrieved": "2026-11-29T10:48:36+00:00",
+     "sha256": "bc395e5b559f556c0842b4c3575315cd65c9eff4b528d55a5a3718002c8ac90a"
+    },
+    {
+     "run": "2026-11-29T12:00:00+00:00",
+     "retrieved": "2026-11-29T17:59:59+00:00",
+     "sha256": "b44fd2d72936155298946f0998840c6623bdeba61a0b39ebcef8607e5cb7d830"
+    },
+    {
+     "run": "2026-11-29T18:00:00+00:00",
+     "retrieved": "2026-11-29T22:01:14+00:00",
+     "sha256": "dbc6d4929f27930c2f445dd898f8c41852f94fae5ec1bc38e855e1fa972c085e"
+    },
+    {
+     "run": "2026-11-30T00:00:00+00:00",
+     "retrieved": "2026-11-30T05:46:05+00:00",
+     "sha256": "45f165bad48583b462afa6ba0b9b4591c0e41046803796d2193e682a8b3ce099"
+    }
+   ],
+   "model_version": "openstef-4.7.1/1",
+   "feature_version": "tournament-design/asof-icon-east/1",
+   "openstef": "4.7.1",
+   "chronos": "d7743f169215d59270490bfc096bc9454821e8ef"
+  },
+  "issued_keys": {
+   "openstef_xgboost": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48
+   ],
+   "openstef_lgbm": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48
+   ],
+   "openstef_chronos2": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48
+   ]
+  },
+  "expired_keys": {
+   "openstef_xgboost": [
+    1
+   ],
+   "openstef_lgbm": [
+    1
+   ],
+   "openstef_chronos2": [
+    1
+   ]
+  }
+ },
+ "evaluated_at": "2026-11-30T11:56:31+00:00",
+ "openstef_version": "4.7.1",
+ "chronos_checkpoint": {
+  "size": "chronos-2-small",
+  "revision": "d7743f169215d59270490bfc096bc9454821e8ef"
+ },
+ "horizons_h": [
+  1,
+  3,
+  6,
+  24,
+  48
+ ],
+ "min_days": 14,
+ "independence_unit": "local day",
+ "hyperparameters": "OpenSTEF library defaults, seed fixed",
+ "data": {
+  "complete_hours": 672,
+  "first_hour": "2026-10-30 11:00:00+00:00",
+  "last_hour": "2026-11-30 10:00:00+00:00",
+  "icon_runs": 37,
+  "first_icon_run": "2026-11-21 00:00:00+00:00"
+ },
+ "weather_input": "Same eligibility rule as every model: a weather column (and the windspeed proxy derived from it) is used only if known for >= 80 % of the training rows; weather_features lists the columns actually used. Chronos-2: GSE history only.",
+ "variants": {
+  "gse_only": {
+   "status": {
+    "persistence": "available",
+    "ridge": "available",
+    "xgboost": "available",
+    "lightgbm": "available",
+    "catboost": "unavailable",
+    "openstef_xgboost": "available",
+    "openstef_lgbm": "available",
+    "openstef_chronos2": "available"
+   },
+   "scores": [
+    {
+     "horizon_h": 1,
+     "model_id": "persistence",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 11.734239381939503,
+     "rmse": 20.71520682927537,
+     "bias": 0.20992259030249108,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "ridge",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 11.892398563308305,
+     "rmse": 19.997735248002318,
+     "bias": -1.3815686061830523,
+     "skill": -0.013478434879403478,
+     "skill_90ci": [
+      -0.10931135621673484,
+      0.06659941894412903
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "xgboost",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 13.752000898637352,
+     "rmse": 23.87258122454163,
+     "bias": -3.0177298157608523,
+     "skill": -0.171955032705694,
+     "skill_90ci": [
+      -0.34907563551243603,
+      -0.02725999992515678
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "openstef_lgbm",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 13.857520465208431,
+     "rmse": 23.43464982570384,
+     "bias": -1.6033316912278508,
+     "skill": -0.18094748318642018,
+     "skill_90ci": [
+      -0.3307266841665781,
+      -0.04813114971151046
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "lightgbm",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 13.929631722656207,
+     "rmse": 24.18152104805834,
+     "bias": -2.2404619990442423,
+     "skill": -0.18709285444574242,
+     "skill_90ci": [
+      -0.40013395690997633,
+      -0.034302148070039944
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "openstef_chronos2",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 15.510566335249674,
+     "rmse": 27.331807267202993,
+     "bias": -10.645964216204613,
+     "skill": -0.3218211961077275,
+     "skill_90ci": [
+      -0.5738689366743295,
+      -0.1110040049052906
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "openstef_xgboost",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 15.864538978878144,
+     "rmse": 26.11947634161497,
+     "bias": -1.7982329162676285,
+     "skill": -0.351986989740102,
+     "skill_90ci": [
+      -0.5618785554166187,
+      -0.18257043050054916
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "openstef_chronos2",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 25.807101409768563,
+     "rmse": 41.44707572701352,
+     "bias": -12.165293306176101,
+     "skill": 0.02721308977110226,
+     "skill_90ci": [
+      -0.08960881213624179,
+      0.1396855560372136
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "persistence",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 26.529038516457963,
+     "rmse": 43.17781953182226,
+     "bias": 0.8356615157423971,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "ridge",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 27.238410363616744,
+     "rmse": 39.747661091637234,
+     "bias": -4.527025188439657,
+     "skill": -0.026739448047418124,
+     "skill_90ci": [
+      -0.1520968786026004,
+      0.07832284192037103
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "xgboost",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 29.4315646333959,
+     "rmse": 45.25264537440928,
+     "bias": -7.09217535727416,
+     "skill": -0.10940939737176247,
+     "skill_90ci": [
+      -0.25316472319300876,
+      0.010893825974480955
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "lightgbm",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 30.78391000045704,
+     "rmse": 45.65169986302906,
+     "bias": -5.9807161761098095,
+     "skill": -0.1603854388224233,
+     "skill_90ci": [
+      -0.3545668089812205,
+      -0.024084349803471898
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "openstef_lgbm",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 32.15577443283074,
+     "rmse": 46.07501312892162,
+     "bias": -4.566698469716326,
+     "skill": -0.21209724253225715,
+     "skill_90ci": [
+      -0.4446294627871576,
+      -0.04407670790992621
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "openstef_xgboost",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 38.63540041948556,
+     "rmse": 52.6124475092577,
+     "bias": 1.490369337658713,
+     "skill": -0.4563437870361231,
+     "skill_90ci": [
+      -0.8503851441743533,
+      -0.21741595516602075
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "openstef_chronos2",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 38.205257543964855,
+     "rmse": 57.68243235813728,
+     "bias": -18.168689085870287,
+     "skill": 0.11846994293026081,
+     "skill_90ci": [
+      -0.01205946996686677,
+      0.22051008251842902
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "ridge",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 42.43492819204074,
+     "rmse": 57.50111897606422,
+     "bias": -9.352474178920417,
+     "skill": 0.02087652130513873,
+     "skill_90ci": [
+      -0.18664439314652856,
+      0.16313545703703064
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "persistence",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 43.339710583393504,
+     "rmse": 65.82374454070809,
+     "bias": 1.5677222128158845,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "xgboost",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 45.374184120349476,
+     "rmse": 63.45435701029778,
+     "bias": -7.046324954533247,
+     "skill": -0.04694248091577058,
+     "skill_90ci": [
+      -0.2551750087601002,
+      0.1283796061652773
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "lightgbm",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 46.41557390339238,
+     "rmse": 64.955713661287,
+     "bias": -9.768558705075906,
+     "skill": -0.07097101661720484,
+     "skill_90ci": [
+      -0.32149705853907,
+      0.11205777659805008
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "openstef_lgbm",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 49.14665850578836,
+     "rmse": 67.81475511157053,
+     "bias": -2.4691203395068304,
+     "skill": -0.13398677204411014,
+     "skill_90ci": [
+      -0.4304650972817849,
+      0.11460846033191734
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "openstef_xgboost",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 54.69945829982394,
+     "rmse": 72.73222158797239,
+     "bias": 11.064173627341857,
+     "skill": -0.26210945028283494,
+     "skill_90ci": [
+      -0.6591538300565118,
+      0.007643424781938956
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "openstef_chronos2",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 54.17976581537106,
+     "rmse": 76.68671977071108,
+     "bias": -29.427930929313433,
+     "skill": 0.0989096270362364,
+     "skill_90ci": [
+      -0.05120009454234313,
+      0.24393082194909596
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "ridge",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 54.94906225906491,
+     "rmse": 72.55916549045777,
+     "bias": -19.546779258110508,
+     "skill": 0.08611507894368786,
+     "skill_90ci": [
+      -0.1120467581767652,
+      0.2596887043205988
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "lightgbm",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 57.348183451614496,
+     "rmse": 76.53061305232703,
+     "bias": -20.839216258787634,
+     "skill": 0.04621411263928099,
+     "skill_90ci": [
+      -0.15154066371179434,
+      0.23935184764965
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "xgboost",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 59.17332455888447,
+     "rmse": 78.64203768973557,
+     "bias": -20.286743339325326,
+     "skill": 0.01585929186235524,
+     "skill_90ci": [
+      -0.16981260490549924,
+      0.19999825426544177
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "persistence",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 60.12689452798077,
+     "rmse": 85.37746008939898,
+     "bias": -0.7066704097115379,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "openstef_xgboost",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 70.99742192319465,
+     "rmse": 92.47819375660212,
+     "bias": 2.929943996350404,
+     "skill": -0.18079309567792756,
+     "skill_90ci": [
+      -0.5145567278228366,
+      0.036867876995861075
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "openstef_lgbm",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 71.01026506952716,
+     "rmse": 92.43097664522725,
+     "bias": -1.5873030099376209,
+     "skill": -0.18100669637081768,
+     "skill_90ci": [
+      -0.4948226325088546,
+      0.07331732129308594
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "lightgbm",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 52.33050712333524,
+     "rmse": 72.03156202243103,
+     "bias": -23.618699556043882,
+     "skill": 0.34637687977040477,
+     "skill_90ci": [
+      0.16876784658637634,
+      0.5051612557733752
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "xgboost",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 52.98058806952993,
+     "rmse": 72.80279205528508,
+     "bias": -23.22878874850115,
+     "skill": 0.33825718134187366,
+     "skill_90ci": [
+      0.13761270619903626,
+      0.5124693081901271
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "ridge",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 56.645626839565104,
+     "rmse": 74.6729928228241,
+     "bias": -18.890243909857766,
+     "skill": 0.29247979051730433,
+     "skill_90ci": [
+      0.09543420292028368,
+      0.4732350912724228
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "openstef_chronos2",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 60.14674202089103,
+     "rmse": 81.31864875340727,
+     "bias": -35.59610622978358,
+     "skill": 0.24874985257292292,
+     "skill_90ci": [
+      0.03599389526159419,
+      0.3969525479265158
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "openstef_lgbm",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 66.18732638486992,
+     "rmse": 83.97553270429542,
+     "bias": -5.13266770979224,
+     "skill": 0.17330121243862207,
+     "skill_90ci": [
+      -0.016316602291145853,
+      0.34053600676686474
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "openstef_xgboost",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 67.0274816149442,
+     "rmse": 86.62892986621254,
+     "bias": 4.709601903831972,
+     "skill": 0.162807431408293,
+     "skill_90ci": [
+      0.003941427549295224,
+      0.3513877663715236
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "persistence",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 80.06220328459823,
+     "rmse": 103.08867741555558,
+     "bias": 0.8363969493303571,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    }
+   ],
+   "notes": {
+    "openstef_xgboost": [
+     "h=48 2026-11-04: skipped, 57 training rows < 72"
+    ],
+    "openstef_lgbm": [
+     "h=48 2026-11-04: skipped, 57 training rows < 72"
+    ]
+   },
+   "excluded": [],
+   "weather_features": {
+    "1": [],
+    "3": [],
+    "6": [],
+    "24": [],
+    "48": []
+   }
+  },
+  "icon_openmeteo_local_weather": {
+   "status": {
+    "persistence": "available",
+    "ridge": "available",
+    "xgboost": "available",
+    "lightgbm": "available",
+    "catboost": "unavailable",
+    "openstef_xgboost": "available",
+    "openstef_lgbm": "available"
+   },
+   "scores": [
+    {
+     "horizon_h": 1,
+     "model_id": "persistence",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 11.734239381939503,
+     "rmse": 20.71520682927537,
+     "bias": 0.20992259030249108,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "ridge",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 11.892398563308305,
+     "rmse": 19.997735248002318,
+     "bias": -1.3815686061830523,
+     "skill": -0.013478434879403478,
+     "skill_90ci": [
+      -0.09870114357864741,
+      0.06688540531375017
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "xgboost",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 13.752000898637352,
+     "rmse": 23.87258122454163,
+     "bias": -3.0177298157608523,
+     "skill": -0.171955032705694,
+     "skill_90ci": [
+      -0.3388069504603412,
+      -0.020113617269697504
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "openstef_lgbm",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 13.857520465208431,
+     "rmse": 23.43464982570384,
+     "bias": -1.6033316912278508,
+     "skill": -0.18094748318642018,
+     "skill_90ci": [
+      -0.35137793184653054,
+      -0.03139391144440239
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "lightgbm",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 13.929631722656207,
+     "rmse": 24.18152104805834,
+     "bias": -2.2404619990442423,
+     "skill": -0.18709285444574242,
+     "skill_90ci": [
+      -0.40013395690997633,
+      -0.034302148070039944
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 1,
+     "model_id": "openstef_xgboost",
+     "cases": 562,
+     "independent_days": 25,
+     "mae": 15.864538978878144,
+     "rmse": 26.11947634161497,
+     "bias": -1.7982329162676285,
+     "skill": -0.351986989740102,
+     "skill_90ci": [
+      -0.5430410645274759,
+      -0.16982873501599532
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "persistence",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 26.529038516457963,
+     "rmse": 43.17781953182226,
+     "bias": 0.8356615157423971,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "ridge",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 27.238410363616744,
+     "rmse": 39.747661091637234,
+     "bias": -4.527025188439657,
+     "skill": -0.026739448047418124,
+     "skill_90ci": [
+      -0.18117824454893913,
+      0.08019530607831274
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "xgboost",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 29.4315646333959,
+     "rmse": 45.25264537440928,
+     "bias": -7.09217535727416,
+     "skill": -0.10940939737176247,
+     "skill_90ci": [
+      -0.24551976689394825,
+      0.03139337197162014
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "lightgbm",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 30.78391000045704,
+     "rmse": 45.65169986302906,
+     "bias": -5.9807161761098095,
+     "skill": -0.1603854388224233,
+     "skill_90ci": [
+      -0.3399951084749229,
+      -0.011567613432855535
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "openstef_lgbm",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 32.15577443283074,
+     "rmse": 46.07501312892162,
+     "bias": -4.566698469716326,
+     "skill": -0.21209724253225715,
+     "skill_90ci": [
+      -0.44314589951419053,
+      -0.026663201594912252
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 3,
+     "model_id": "openstef_xgboost",
+     "cases": 559,
+     "independent_days": 25,
+     "mae": 38.63540041948556,
+     "rmse": 52.6124475092577,
+     "bias": 1.490369337658713,
+     "skill": -0.4563437870361231,
+     "skill_90ci": [
+      -0.8149021990749971,
+      -0.2275862515978469
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "ridge",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 42.43492819204074,
+     "rmse": 57.50111897606422,
+     "bias": -9.352474178920417,
+     "skill": 0.02087652130513873,
+     "skill_90ci": [
+      -0.17632596470707182,
+      0.16333557723443906
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "persistence",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 43.339710583393504,
+     "rmse": 65.82374454070809,
+     "bias": 1.5677222128158845,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "xgboost",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 45.374184120349476,
+     "rmse": 63.45435701029778,
+     "bias": -7.046324954533247,
+     "skill": -0.04694248091577058,
+     "skill_90ci": [
+      -0.25827638818814874,
+      0.12025697904538712
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "lightgbm",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 46.41557390339238,
+     "rmse": 64.955713661287,
+     "bias": -9.768558705075906,
+     "skill": -0.07097101661720484,
+     "skill_90ci": [
+      -0.3080505505136066,
+      0.11191088414572756
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "openstef_lgbm",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 49.14665850578836,
+     "rmse": 67.81475511157053,
+     "bias": -2.4691203395068304,
+     "skill": -0.13398677204411014,
+     "skill_90ci": [
+      -0.45158850243750714,
+      0.1290361858047658
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 6,
+     "model_id": "openstef_xgboost",
+     "cases": 554,
+     "independent_days": 25,
+     "mae": 54.69945829982394,
+     "rmse": 72.73222158797239,
+     "bias": 11.064173627341857,
+     "skill": -0.26210945028283494,
+     "skill_90ci": [
+      -0.6578418247778359,
+      0.027955868328814228
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "ridge",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 54.94906225906491,
+     "rmse": 72.55916549045777,
+     "bias": -19.546779258110508,
+     "skill": 0.08611507894368786,
+     "skill_90ci": [
+      -0.0972357016413919,
+      0.2690217227820685
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "lightgbm",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 57.348183451614496,
+     "rmse": 76.53061305232703,
+     "bias": -20.839216258787634,
+     "skill": 0.04621411263928099,
+     "skill_90ci": [
+      -0.15316205769680816,
+      0.23346511650478538
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "xgboost",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 59.17332455888447,
+     "rmse": 78.64203768973557,
+     "bias": -20.286743339325326,
+     "skill": 0.01585929186235524,
+     "skill_90ci": [
+      -0.1705573434172775,
+      0.2067280353757623
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "persistence",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 60.12689452798077,
+     "rmse": 85.37746008939898,
+     "bias": -0.7066704097115379,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "openstef_xgboost",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 70.99742192319465,
+     "rmse": 92.47819375660212,
+     "bias": 2.929943996350404,
+     "skill": -0.18079309567792756,
+     "skill_90ci": [
+      -0.4880921284193701,
+      0.03928049498484446
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 24,
+     "model_id": "openstef_lgbm",
+     "cases": 520,
+     "independent_days": 24,
+     "mae": 71.01026506952716,
+     "rmse": 92.43097664522725,
+     "bias": -1.5873030099376209,
+     "skill": -0.18100669637081768,
+     "skill_90ci": [
+      -0.5360239495805956,
+      0.09019459583980614
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "lightgbm",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 52.33050712333524,
+     "rmse": 72.03156202243103,
+     "bias": -23.618699556043882,
+     "skill": 0.34637687977040477,
+     "skill_90ci": [
+      0.15793840318171198,
+      0.5331929771622128
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "xgboost",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 52.98058806952993,
+     "rmse": 72.80279205528508,
+     "bias": -23.22878874850115,
+     "skill": 0.33825718134187366,
+     "skill_90ci": [
+      0.14830341090827937,
+      0.5102013981507715
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "ridge",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 56.645626839565104,
+     "rmse": 74.6729928228241,
+     "bias": -18.890243909857766,
+     "skill": 0.29247979051730433,
+     "skill_90ci": [
+      0.06882517267698146,
+      0.46997908280351497
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "openstef_lgbm",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 66.18732638486992,
+     "rmse": 83.97553270429542,
+     "bias": -5.13266770979224,
+     "skill": 0.17330121243862207,
+     "skill_90ci": [
+      -0.018961289607014396,
+      0.3597013886252926
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "openstef_xgboost",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 67.0274816149442,
+     "rmse": 86.62892986621254,
+     "bias": 4.709601903831972,
+     "skill": 0.162807431408293,
+     "skill_90ci": [
+      -0.03430956693372712,
+      0.33673923612101825
+     ],
+     "evidence": "sufficient"
+    },
+    {
+     "horizon_h": 48,
+     "model_id": "persistence",
+     "cases": 448,
+     "independent_days": 21,
+     "mae": 80.06220328459823,
+     "rmse": 103.08867741555558,
+     "bias": 0.8363969493303571,
+     "skill": null,
+     "skill_90ci": null,
+     "evidence": "sufficient"
+    }
+   ],
+   "notes": {
+    "openstef_xgboost": [
+     "h=48 2026-11-04: skipped, 57 training rows < 72"
+    ],
+    "openstef_lgbm": [
+     "h=48 2026-11-04: skipped, 57 training rows < 72"
+    ]
+   },
+   "excluded": [],
+   "weather_features": {
+    "1": [],
+    "3": [],
+    "6": [],
+    "24": [],
+    "48": []
+   }
+  }
+ },
+ "intervals": {
+  "gse_only": {
+   "openstef_xgboost": {
+    "1": {
+     "cases": 562,
+     "coverage": 0.3540925266903915,
+     "mean_width": 28.114561080932617,
+     "validated": false
+    },
+    "3": {
+     "cases": 559,
+     "coverage": 0.32021466905187834,
+     "mean_width": 65.02472686767578,
+     "validated": false
+    },
+    "6": {
+     "cases": 554,
+     "coverage": 0.3267148014440433,
+     "mean_width": 78.38690185546875,
+     "validated": false
+    },
+    "24": {
+     "cases": 520,
+     "coverage": 0.23461538461538461,
+     "mean_width": 66.07715606689453,
+     "validated": false
+    },
+    "48": {
+     "cases": 448,
+     "coverage": 0.14285714285714285,
+     "mean_width": 55.99324417114258,
+     "validated": false
+    }
+   },
+   "openstef_lgbm": {
+    "1": {
+     "cases": 562,
+     "coverage": 0.5195729537366548,
+     "mean_width": 41.70586691382992,
+     "validated": false
+    },
+    "3": {
+     "cases": 559,
+     "coverage": 0.5116279069767442,
+     "mean_width": 79.92846031297121,
+     "validated": false
+    },
+    "6": {
+     "cases": 554,
+     "coverage": 0.4693140794223827,
+     "mean_width": 108.10710725758231,
+     "validated": false
+    },
+    "24": {
+     "cases": 520,
+     "coverage": 0.3173076923076923,
+     "mean_width": 97.93362919896146,
+     "validated": false
+    },
+    "48": {
+     "cases": 448,
+     "coverage": 0.3325892857142857,
+     "mean_width": 103.68662192793997,
+     "validated": false
+    }
+   },
+   "openstef_chronos2": {
+    "1": {
+     "cases": 562,
+     "coverage": 0.5391459074733096,
+     "mean_width": 35.759787964704195,
+     "validated": false
+    },
+    "3": {
+     "cases": 559,
+     "coverage": 0.5259391771019678,
+     "mean_width": 61.26909652304351,
+     "validated": false
+    },
+    "6": {
+     "cases": 554,
+     "coverage": 0.5324909747292419,
+     "mean_width": 85.22721154207787,
+     "validated": false
+    },
+    "24": {
+     "cases": 520,
+     "coverage": 0.5711538461538461,
+     "mean_width": 113.00799269112828,
+     "validated": false
+    },
+    "48": {
+     "cases": 472,
+     "coverage": 0.5063559322033898,
+     "mean_width": 114.38160726731107,
+     "validated": false
+    }
+   }
+  },
+  "icon_openmeteo_local_weather": {
+   "openstef_xgboost": {
+    "1": {
+     "cases": 562,
+     "coverage": 0.3540925266903915,
+     "mean_width": 28.114561080932617,
+     "validated": false
+    },
+    "3": {
+     "cases": 559,
+     "coverage": 0.32021466905187834,
+     "mean_width": 65.02472686767578,
+     "validated": false
+    },
+    "6": {
+     "cases": 554,
+     "coverage": 0.3267148014440433,
+     "mean_width": 78.38690185546875,
+     "validated": false
+    },
+    "24": {
+     "cases": 520,
+     "coverage": 0.23461538461538461,
+     "mean_width": 66.07715606689453,
+     "validated": false
+    },
+    "48": {
+     "cases": 448,
+     "coverage": 0.14285714285714285,
+     "mean_width": 55.99324417114258,
+     "validated": false
+    }
+   },
+   "openstef_lgbm": {
+    "1": {
+     "cases": 562,
+     "coverage": 0.5195729537366548,
+     "mean_width": 41.70586691382992,
+     "validated": false
+    },
+    "3": {
+     "cases": 559,
+     "coverage": 0.5116279069767442,
+     "mean_width": 79.92846031297121,
+     "validated": false
+    },
+    "6": {
+     "cases": 554,
+     "coverage": 0.4693140794223827,
+     "mean_width": 108.10710725758231,
+     "validated": false
+    },
+    "24": {
+     "cases": 520,
+     "coverage": 0.3173076923076923,
+     "mean_width": 97.93362919896146,
+     "validated": false
+    },
+    "48": {
+     "cases": 448,
+     "coverage": 0.3325892857142857,
+     "mean_width": 103.68662192793997,
+     "validated": false
+    }
+   }
+  }
+ },
+ "interval_rule": "P10-P90 shown only where out-of-sample coverage is within 0.05 of 0.80 on >= 200 cases",
+ "eval_seconds": 511
+}
