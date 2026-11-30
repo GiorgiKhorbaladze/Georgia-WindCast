@@ -65,7 +65,8 @@ jobs:
           FORCE: ${{ inputs.force_evaluate && '--force' || '' }}
           HF_HUB_DISABLE_TELEMETRY: "1"
         run: ../../venv/bin/python -W ignore -m forecasting.run openstef --data-dir ../../data --out-dir ../../out $FORCE
-      - name: Commit and push (only when something changed)
+      - name: Commit and push (only when something changed; also after a failed issue, to keep its status)
+        if: ${{ !cancelled() }}
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

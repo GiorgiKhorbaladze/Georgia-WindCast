@@ -40,7 +40,7 @@ def test_issue_uses_only_data_known_at_issue_time(monkeypatch):
 
     monkeypatch.setattr(oe, "fit_predict_quantiles", fake)
     cutoff = (issue_t + pd.Timedelta(minutes=12)).to_pydatetime()
-    recs, rep = oe.issue(y[y.index < issue_t], issue_t, cutoff, cutoff + timedelta(minutes=20),
+    recs, rep = oe.issue(y[y.index < issue_t], issue_t, cutoff, lambda: cutoff + timedelta(minutes=20),
                          kinds=("xgboost",), horizons=(1, 2, 3, 24, 48))
     for last_target, test_issue, complete in seen["xgboost"]:
         assert last_target + pd.Timedelta(hours=1) <= issue_t  # every training target ended before t
@@ -59,7 +59,7 @@ def test_band_written_only_for_validated_horizons(monkeypatch):
     monkeypatch.setattr(oe, "fit_predict_quantiles", lambda *a, **k: pd.DataFrame(
         {"q10": [1.0], "q50": [2.0], "q90": [3.0], "calibrated": [True]}, index=a[2].index))
     validated = {"openstef_lgbm": {"2": {"validated": True}, "3": {"validated": False}}}
-    recs, _ = oe.issue(y[y.index < issue_t], issue_t, issue_t.to_pydatetime(), issue_t.to_pydatetime(),
+    recs, _ = oe.issue(y[y.index < issue_t], issue_t, issue_t.to_pydatetime(), lambda: issue_t.to_pydatetime(),
                        kinds=("lgbm",), horizons=(2, 3), validated=validated)
     by_h = {int((r.valid_from_utc - issue_t.to_pydatetime()) / timedelta(hours=1)) + 1: r for r in recs}
     assert (by_h[2].q10_mw, by_h[2].q90_mw) == (1.0, 3.0) and by_h[3].q10_mw is None
@@ -77,9 +77,10 @@ def test_one_failing_horizon_does_not_stop_the_issue(monkeypatch, tmp_path):
         return pd.DataFrame({"q10": [0.0], "q50": [float(h)], "q90": [9.0], "calibrated": [False]}, index=test.index)
 
     monkeypatch.setattr(oe, "fit_predict_quantiles", flaky)
-    recs, rep = oe.issue(y[y.index < issue_t], issue_t, issue_t.to_pydatetime(), issue_t.to_pydatetime(),
+    recs, rep = oe.issue(y[y.index < issue_t], issue_t, issue_t.to_pydatetime(), lambda: issue_t.to_pydatetime(),
                          kinds=("xgboost",), horizons=(2, 3, 6, 12))
-    assert len(recs) == 2 and rep["models"]["openstef_xgboost"]["issued_hours"] == 2
+    assert len(recs) == 2 and rep["models"]["openstef_xgboost"]["issued_hours"] == [2, 12]
+    assert rep["models"]["openstef_xgboost"]["errors"] == 1
     assert any("error RuntimeError" in n for n in rep["models"]["openstef_xgboost"]["notes"])
     assert ledger.append(tmp_path, recs) == 2 and len(ledger.read_all(tmp_path)) == 2
     with pytest.raises(contract.ContractError):  # immutable: the same issue cannot be written twice
@@ -92,7 +93,7 @@ def test_issue_skips_when_last_hour_is_incomplete(monkeypatch):
     y = y[y.index < issue_t].copy()
     y.iloc[-1] = np.nan  # the hour ending at issue_t is incomplete: lag1 unknown
     monkeypatch.setattr(oe, "fit_predict_quantiles", lambda *a, **k: pytest.fail("must not train"))
-    recs, rep = oe.issue(y, issue_t, issue_t.to_pydatetime(), issue_t.to_pydatetime(), kinds=("xgboost",),
+    recs, rep = oe.issue(y, issue_t, issue_t.to_pydatetime(), lambda: issue_t.to_pydatetime(), kinds=("xgboost",),
                          horizons=(2,))
     assert recs == [] and "incomplete" in rep["models"]["openstef_xgboost"]["notes"][0]
 
@@ -257,3 +258,223 @@ def test_real_chronos2_uses_only_history_before_issue():
     q2 = oe.chronos_quantiles(poisoned, issues[:1], 6)
     assert q.notna().all().all() and np.allclose(q.iloc[0].to_numpy(), q2.iloc[0].to_numpy(), atol=1e-3)
     assert (q.q10 <= q.q50).all() and (q.q50 <= q.q90).all()
+
+
+
+# ------------------------------------------------------------------ QA W76 regressions
+
+class Clock:
+    """Fake clock that advances by ``step`` at every model fit and when read."""
+
+    def __init__(self, start, step=timedelta(0)):
+        self.t, self.step = start, step
+
+    def tick(self):
+        self.t += self.step
+
+    def __call__(self):
+        return self.t
+
+
+def test_w76_1_issued_at_is_read_after_computation_and_expired_hours_are_dropped(monkeypatch):
+    y = hourly()
+    issue_t = pd.Timestamp(T0 + timedelta(days=8))
+    cutoff = (issue_t + pd.Timedelta(minutes=12)).to_pydatetime()
+    clock = Clock(cutoff, timedelta(minutes=40))
+
+    def slow(kind, train, test, feats, h, calibrate=True):
+        clock.tick()  # every fit costs 40 minutes of wall clock
+        return pd.DataFrame({"q10": [1.0], "q50": [2.0], "q90": [3.0], "calibrated": [False]}, index=test.index)
+
+    monkeypatch.setattr(oe, "fit_predict_quantiles", slow)
+    recs, rep = oe.issue(y[y.index < issue_t], issue_t, cutoff, clock, kinds=("xgboost",), horizons=(2, 3, 4, 24))
+    # 4 fits -> forecasts ready at 02:52 (cutoff 00:12 + 160 min); hour 2 (01:00-02:00) is over by then,
+    # hour 3 (02:00-03:00) is still running and is issued with its honest, shorter effective lead
+    assert all(r.issued_at_utc == cutoff + timedelta(minutes=160) for r in recs)
+    assert sorted(int((r.valid_from_utc - issue_t.to_pydatetime()) / timedelta(hours=1)) + 1 for r in recs) == [3, 4, 24]
+    assert rep["models"]["openstef_xgboost"]["expired_before_ready"] == [2]
+    assert not any(r.late for r in recs)
+
+
+def test_w76_2_excluded_weather_never_returns_through_the_proxy():
+    rows = pd.DataFrame({"lag1": [1.0, 2.0, 3.0, 4.0], "y": [1.0, 2.0, 3.0, 4.0],
+                         "kartli_ruisi:wind_speed_80m": [np.nan, np.nan, np.nan, 8.0],
+                         "target_start": pd.date_range(T0, periods=4, freq="h", tz="UTC")})
+    assert oe._frame(rows, ["lag1"], True)["windspeed"].isna().all()  # column excluded by the filter
+    poisoned = rows.assign(**{"kartli_ruisi:wind_speed_80m": [99.0] * 4})
+    assert oe._frame(poisoned, ["lag1"], True).equals(oe._frame(rows, ["lag1"], True))
+    eligible = oe._frame(rows, ["lag1", "kartli_ruisi:wind_speed_80m"], True)
+    assert eligible["windspeed"].iloc[-1] == 8.0  # an eligible column is still used
+
+
+def test_w76_2_eligibility_rule_is_the_tournaments():
+    X = pd.DataFrame({"lag1": [1.0] * 10, "y": [1.0] * 10, "target_start": pd.date_range(T0, periods=10, freq="h", tz="UTC"),
+                      "zemo:wind_speed_80m": [1.0] * 8 + [np.nan] * 2, "zemo:wind_speed_120m": [1.0] * 7 + [np.nan] * 3})
+    assert oe.eligible_features(X, X) == ["lag1", "zemo:wind_speed_80m"]  # 80 % kept, 70 % dropped
+
+
+def _data(tmp_path, days=12):
+    from store import Record, day_path, render_day_csv
+    idx = pd.date_range(T0 + timedelta(minutes=3), periods=days * 480, freq="3min", tz="UTC")
+    vals = 60 + 40 * np.sin(np.arange(len(idx)) * 2 * np.pi / 480)
+    data = tmp_path / "data"
+    for d in sorted({t.date() for t in idx}):
+        recs = [Record(t.to_pydatetime(), "x", float(v), "ACT", t.to_pydatetime(), "s", "p")
+                for t, v in zip(idx, vals, strict=True) if t.date() == d]
+        p = data / day_path(d)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(render_day_csv(recs), encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    cutoff = idx[-1]
+    (out / "state.json").write_text(json.dumps({"last_cutoff": cutoff.isoformat()}))
+    return data, out, cutoff.to_pydatetime()
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    """Offline stand-ins for the model calls; the orchestration under test is the real cmd_openstef."""
+    calls = {"fit": [], "chronos": [], "eval": [], "fail": set()}
+    monkeypatch.setattr(oe, "available", lambda: True)
+
+    def fit(kind, train, test, feats, h, calibrate=True):
+        calls["fit"].append((kind, h))
+        if kind in calls["fail"]:
+            raise RuntimeError("model failure")
+        return pd.DataFrame({"q10": [1.0], "q50": [2.0], "q90": [3.0], "calibrated": [False]}, index=test.index)
+
+    def chronos(y, issues, h, **k):
+        calls["chronos"].append(h)
+        if "chronos2" in calls["fail"]:
+            raise RuntimeError("onnx failure")
+        return pd.DataFrame({"q10": [1.0], "q50": [2.0], "q90": [3.0]}, index=issues)
+
+    def run(obs, specs=None, weather=None, horizons=(), log=None):
+        calls["eval"].append(len(calls["fit"]))  # how many issue fits happened before the evaluation
+        return {"status": {}, "notes": {}, "excluded": [], "weather_features": {}, "scores": [],
+                "predictions": pd.DataFrame(columns=["model_id"])}
+
+    monkeypatch.setattr(oe, "fit_predict_quantiles", fit)
+    monkeypatch.setattr(oe, "chronos_quantiles", chronos)
+    from forecasting import tournament as T
+    monkeypatch.setattr(T, "run", run)
+    monkeypatch.setattr(oe, "ISSUE_HORIZONS", (1, 2, 3, 6))
+    import inspect
+    monkeypatch.setattr(oe.issue, "__defaults__", tuple(
+        (1, 2, 3, 6) if p.name == "horizons" else p.default
+        for p in inspect.signature(oe.issue).parameters.values() if p.default is not inspect.Parameter.empty))
+    return calls
+
+
+def test_w76_1_issue_runs_before_the_daily_evaluation(tmp_path, engine):
+    from forecasting import run
+    data, out, cutoff = _data(tmp_path)
+    now = cutoff + timedelta(minutes=5)
+    res = run.cmd_openstef(data, out, now, force_eval=True, clock=lambda: now + timedelta(minutes=2))
+    assert res["issue"]["status"] == "success" and engine["eval"] and engine["eval"][0] == len(engine["fit"]) > 0
+    rep = json.loads((out / "evaluation" / "openstef.json").read_text())
+    assert rep["issue"]["issued_at"] == (now + timedelta(minutes=2)).isoformat()
+
+
+def test_w76_3_weather_vintage_is_the_one_used_and_manifest_covers_all_inputs(tmp_path, engine):
+    from forecasting import run
+    data, out, cutoff = _data(tmp_path)
+    obs = run.load_obs(data, cutoff.date(), run.EVAL_DAYS)
+    issue_t = pd.Timestamp(cutoff).floor("h")
+    used = {"run": (issue_t - pd.Timedelta(hours=6)).isoformat(), "retrieved": (issue_t - pd.Timedelta(hours=1)).isoformat(),
+            "sha256": "a" * 64}
+    late = {"run": issue_t.isoformat(), "retrieved": (issue_t + pd.Timedelta(minutes=27)).isoformat(), "sha256": "b" * 64}
+    d1, m1 = run.openstef_input_manifest(obs, cutoff, issue_t, [used, late])
+    assert [w["sha256"] for w in m1["weather_runs"]] == ["a" * 64]  # retrieved after issue_t: not an input
+    assert run.openstef_input_manifest(obs, cutoff, issue_t, [used, {**late, "sha256": "c" * 64}])[0] == d1
+    assert run.openstef_input_manifest(obs, cutoff, issue_t, [{**used, "sha256": "d" * 64}, late])[0] != d1
+    older = obs.copy()
+    older.iloc[10] += 1.0  # an old value far outside any short window
+    assert run.openstef_input_manifest(older, cutoff, issue_t, [used, late])[0] != d1
+    from forecasting.features import Run, asof
+    runs = [Run(datetime.fromisoformat(used["run"]), datetime.fromisoformat(used["retrieved"])),
+            Run(datetime.fromisoformat(late["run"]), datetime.fromisoformat(late["retrieved"]))]
+    assert asof(runs, issue_t.to_pydatetime()).run_utc == datetime.fromisoformat(used["run"])
+
+
+def test_w76_4_all_failed_is_visible_not_advanced_and_retried(tmp_path, engine):
+    from forecasting import run
+    data, out, cutoff = _data(tmp_path)
+    now = cutoff + timedelta(minutes=5)
+    engine["fail"] |= {"xgboost", "lgbm", "chronos2"}
+    res = run.cmd_openstef(data, out, now, clock=lambda: now)
+    rep = json.loads((out / "evaluation" / "openstef.json").read_text())
+    assert res["failed"] and res["issue"]["status"] == "failed" and "issue" not in rep
+    assert rep["issue_attempt"]["status"] == "failed" and rep["issue_attempt"]["records"] == 0
+    assert run.main.__code__  # main() maps result["failed"] to exit code 2 (checked below)
+    engine["fail"].clear()
+    n = len(engine["fit"])
+    later = now + timedelta(hours=6)  # next scheduled run; same cutoff (no new GSE data in this fixture)
+    res2 = run.cmd_openstef(data, out, later, clock=lambda: now + timedelta(minutes=1))
+    assert len(engine["fit"]) > n and res2["issue"]["status"] == "success"
+    assert json.loads((out / "evaluation" / "openstef.json").read_text())["issue"]["status"] == "success"
+
+
+def test_w76_4_partial_success_retries_only_missing_keys_and_is_idempotent(tmp_path, engine):
+    from forecasting import ledger, run
+    data, out, cutoff = _data(tmp_path)
+    now = cutoff + timedelta(minutes=5)
+    engine["fail"].add("lgbm")
+    res = run.cmd_openstef(data, out, now, clock=lambda: now)
+    assert res["issue"]["status"] == "partial"
+    first = {r.key for r in ledger.read_all(out)}
+    engine["fail"].clear()
+    engine["fit"].clear()
+    later = now + timedelta(hours=6)
+    res2 = run.cmd_openstef(data, out, later, clock=lambda: now + timedelta(minutes=1))
+    assert {k for k, _h in engine["fit"]} == {"lgbm"}  # only the missing model was recomputed
+    keys = {r.key for r in ledger.read_all(out)}
+    assert first < keys and res2["issue"]["status"] == "success"
+    res3 = run.cmd_openstef(data, out, later + timedelta(hours=6), clock=lambda: now + timedelta(minutes=2))
+    assert res3["issue"] == "no new cutoff" and {r.key for r in ledger.read_all(out)} == keys
+
+
+def test_w76_4_main_exits_nonzero_when_no_record_was_produced(monkeypatch, tmp_path):
+    from forecasting import run
+    monkeypatch.setattr(run, "cmd_openstef", lambda *a, **k: {"result": "openstef", "failed": True})
+    assert run.main(["openstef", "--data-dir", str(tmp_path), "--out-dir", str(tmp_path)]) == 2
+    monkeypatch.setattr(run, "cmd_openstef", lambda *a, **k: {"result": "openstef", "failed": False})
+    assert run.main(["openstef", "--data-dir", str(tmp_path), "--out-dir", str(tmp_path)]) == 0
+
+
+def test_w76_5_disjoint_horizons_do_not_crash_the_summary():
+    import forecast_page
+    rep = {"variants": {"gse_only": {"scores": [
+        {"horizon_h": 1, "model_id": "openstef_xgboost", "mae": 10.0},
+        {"horizon_h": 48, "model_id": "openstef_lgbm", "mae": 50.0}]}}}
+    summ = forecast_page.openstef_summary(rep, None)
+    assert summ["selected"]["model_id"] is None and summ["selected"]["horizons"] == []
+    assert forecast_page.openstef_summary({"variants": {}}, None)["selected"] is None
+
+
+@pytest.mark.skipif(not HAS_OPENSTEF, reason="OpenSTEF not installed")
+def test_real_cmd_openstef_end_to_end(tmp_path, monkeypatch):
+    """Exact-HEAD acceptance with the real OpenSTEF models (XGBoost, LightGBM; Chronos-2 too when its
+    weights are available): issue -> ledger -> report, on a small synthetic archive."""
+    import os
+
+    from forecasting import ledger, run
+    data, out, cutoff = _data(tmp_path, days=12)
+    monkeypatch.setattr(run, "OPENSTEF_HORIZONS", (1, 6))
+    kinds = ("xgboost", "lgbm", "chronos2") if os.environ.get("OPENSTEF_CHRONOS_TEST") else ("xgboost", "lgbm")
+    real_issue = oe.issue
+    monkeypatch.setattr(oe, "issue", lambda *a, **k: real_issue(*a, **{**k, "kinds": kinds, "horizons": (2, 6, 24)}))
+    if not os.environ.get("OPENSTEF_CHRONOS_TEST"):
+        monkeypatch.setattr(oe, "specs", lambda: [oe.OpenstefXgb(), oe.OpenstefLgbm()])
+    import time
+    now = cutoff + timedelta(minutes=3)
+    t0 = time.monotonic()
+    res = run.cmd_openstef(data, out, now, force_eval=True,  # clock = now + real elapsed computation time
+                           clock=lambda: (now + timedelta(seconds=time.monotonic() - t0)).replace(microsecond=0))
+    assert res["issue"]["status"] == "success" and not res["failed"]
+    recs = ledger.read_all(out)
+    assert {r.model_id for r in recs} == {f"openstef_{k}" for k in kinds} and all(not r.late for r in recs)
+    assert all(r.issued_at_utc >= now and r.inputs_sha256 for r in recs)
+    rep = json.loads((out / "evaluation" / "openstef.json").read_text())
+    scored = {r["model_id"] for r in rep["variants"]["gse_only"]["scores"]}
+    assert {"persistence", "openstef_xgboost", "openstef_lgbm"} <= scored

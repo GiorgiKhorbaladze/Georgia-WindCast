@@ -270,16 +270,36 @@ OPENSTEF_EVAL_EVERY = timedelta(hours=20)
 OPENSTEF_HORIZONS = (1, 3, 6, 24, 48)
 
 
-def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = False) -> dict:
+def openstef_input_manifest(obs: pd.Series, cutoff: datetime, issue_t, weather_entries: list[dict]) -> tuple[str, dict]:
+    """Identity of everything an OpenSTEF issue could use (QA W76-3): the full GSE snapshot up to the
+    cutoff (every 3-minute value loaded, not a window), every weather run available by issue_t (run,
+    retrieved, payload SHA-256 from the manifest), and the model/feature/checkpoint versions."""
+    from forecasting import openstef_engine as oe
+
+    used = [e for e in weather_entries if datetime.fromisoformat(e["retrieved"]) <= pd.Timestamp(issue_t)
+            and datetime.fromisoformat(e["run"]) <= pd.Timestamp(issue_t)]
+    manifest = {"gse_sha256": _hash(obs[obs.index <= pd.Timestamp(cutoff)]),
+                "gse_first": obs.index[0].isoformat() if len(obs) else None, "gse_cutoff": cutoff.isoformat(),
+                "weather_runs": [{"run": e["run"], "retrieved": e["retrieved"], "sha256": e["sha256"]} for e in used],
+                "model_version": oe.MODEL_VERSION, "feature_version": oe.FEATURE_VERSION,
+                "openstef": oe.OPENSTEF_VERSION, "chronos": oe.CHRONOS_REVISIONS[oe.CHRONOS_SIZE]}
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(), manifest
+
+
+def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = False,
+                 clock=lambda: datetime.now(UTC).replace(microsecond=0)) -> dict:
     """OpenSTEF engine (forecasting/openstef_engine.py), GitHub Actions only.
 
-    1. Daily: rolling-origin comparison on the SAME independent day folds and horizons as the
-       tournament, GSE-only and with as-of ICON weather at the wind-farm points, OpenSTEF models next
-       to the fast existing challengers; plus the out-of-sample P10-P90 coverage that decides whether
-       an interval may ever be shown. Written to evaluation/openstef.json (+ predictions csv.gz).
-    2. Every run (at most every 5 h; the workflow runs every 6 h): a 48 h hourly issue into the live ledger at the SAME data cutoff
-       as the baselines (state.json), so live scoring and the publication gate treat OpenSTEF like any
-       other model. Nothing is shown on the website unless the gate passes and PUBLISH_FORECAST is on.
+    1. Issue FIRST (QA W76-1), at most every 5 h (the workflow runs every 6 h): a 48 h hourly issue into
+       the live ledger at the SAME data cutoff as the baselines (state.json). ``issued_at`` is read from
+       ``clock`` after the forecasts are computed; hours already over then are not issued.
+       Status per attempt: success / partial / failed (W76-4). Only durable records advance the
+       per-cutoff state; a later run at the same cutoff retries only the missing (model, hour) keys.
+    2. Then, daily: rolling-origin comparison on the SAME independent day folds and horizons as the
+       tournament (GSE-only and with as-of ICON weather), OpenSTEF models next to the fast existing
+       challengers, plus the out-of-sample P10-P90 coverage that decides whether an interval may be
+       shown. Written to evaluation/openstef.json (+ predictions csv.gz).
+    Nothing is shown on the website unless the live gate passes and PUBLISH_FORECAST is on.
     """
     import time
 
@@ -287,17 +307,66 @@ def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = Fa
     from forecasting.features import asof
 
     if not oe.available():
-        return {"result": "openstef_unavailable"}
+        return {"result": "openstef_unavailable", "failed": True}
     obs = load_obs(data_dir, now.date(), EVAL_DAYS)
     y = tournament.hourly(obs)
     runs = weather_points.available_runs(out)
+    entries = weather_points._load(out / weather_points.ROOT / "manifest.json").get("runs", [])
     weather = tournament.weather_features(runs, lambda r: weather_points.load_run(out, r), ("east",)) if runs else None
     ev_dir = out / "evaluation"
     ev_dir.mkdir(parents=True, exist_ok=True)
     rep_path = ev_dir / "openstef.json"
     rep = json.loads(rep_path.read_text()) if rep_path.exists() else {}
-    result: dict = {"result": "openstef"}
+    result: dict = {"result": "openstef", "failed": False}
 
+    # ---- 1. issue
+    state = json.loads((out / "state.json").read_text()) if (out / "state.json").exists() else {}
+    prev = rep.get("issue") or {}
+    attempt_at = (rep.get("issue_attempt") or {}).get("attempted_at")
+    if not state.get("last_cutoff"):
+        result["issue"] = "no baseline cutoff yet"
+    elif attempt_at and now - datetime.fromisoformat(attempt_at) < OPENSTEF_ISSUE_EVERY:
+        result["issue"] = "not due"
+    else:
+        cutoff = datetime.fromisoformat(state["last_cutoff"])
+        seen = y[y.index + pd.Timedelta(hours=1) <= pd.Timestamp(cutoff)]
+        issue_t = seen.last_valid_index() + pd.Timedelta(hours=1) if seen.notna().any() else None
+        same = prev.get("cutoff") == cutoff.isoformat()
+        if issue_t is None:
+            result["issue"] = "no complete hour"
+        elif same and prev.get("status") == "success":
+            result["issue"] = "no new cutoff"
+        elif prev.get("cutoff") and datetime.fromisoformat(prev["cutoff"]) > cutoff:
+            result["issue"] = "cutoff older than the last issue"
+        else:
+            t0 = time.monotonic()
+            run = asof(runs, issue_t.to_pydatetime()) if runs else None  # the vintage the features use
+            digest, manifest = openstef_input_manifest(obs, cutoff, issue_t, entries)
+            validated = dict((rep.get("intervals") or {}).get("icon_openmeteo_local_weather") or {})
+            chronos_iv = ((rep.get("intervals") or {}).get("gse_only") or {}).get("openstef_chronos2")
+            if chronos_iv:
+                validated["openstef_chronos2"] = chronos_iv
+            skip = {m: set(hs) for m, hs in (prev.get("issued_keys") or {}).items()} if same else {}
+            recs, irep = oe.issue(y[y.index < issue_t], issue_t, cutoff, clock, weather=weather,
+                                  validated=validated, weather_run=run.run_utc if run else None,
+                                  inputs_sha256=digest, skip=skip)
+            added = ledger.append(out, recs)
+            keys = {m: sorted(set(skip.get(m, set())) | set(v["issued_hours"])) for m, v in irep["models"].items()}
+            errors = sum(v["errors"] for v in irep["models"].values())
+            status = "failed" if not any(keys.values()) else ("partial" if errors or not all(keys.values())
+                                                              else "success")
+            attempt = {"attempted_at": now.isoformat(), "status": status, "cutoff": cutoff.isoformat(),
+                       "records": added, "seconds": round(time.monotonic() - t0), **irep,
+                       "weather_run_used": run.run_utc.isoformat() if run else None,
+                       "inputs_sha256": digest, "inputs": manifest}
+            rep["issue_attempt"] = attempt
+            if added or (same and any(keys.values())):  # state advances only with durable records
+                rep["issue"] = {**attempt, "issued_keys": keys}
+            result["issue"] = {"status": status, "records": added, "cutoff": cutoff.isoformat()}
+            result["failed"] = status == "failed"
+        rep_path.write_text(json.dumps(rep, indent=1, default=str) + "\n")  # durable before the long evaluation
+
+    # ---- 2. daily evaluation
     last_eval = rep.get("evaluated_at")
     if force_eval or not last_eval or now - datetime.fromisoformat(last_eval) >= OPENSTEF_EVAL_EVERY:
         t0 = time.monotonic()
@@ -315,53 +384,22 @@ def cmd_openstef(data_dir: Path, out: Path, now: datetime, force_eval: bool = Fa
             for spec in extra:
                 intervals.setdefault(name, {})[spec.model_id] = {
                     str(h): v for h, v in oe.interval_report(spec.last_quantiles).items()}
-        hours = int(y.notna().sum())
-        rep = {"evaluated_at": now.isoformat(), "openstef_version": oe.OPENSTEF_VERSION,
-               "chronos_checkpoint": {"size": oe.CHRONOS_SIZE, "revision": oe.CHRONOS_REVISIONS[oe.CHRONOS_SIZE]},
-               "horizons_h": list(OPENSTEF_HORIZONS), "min_days": tournament.MIN_DAYS,
-               "independence_unit": "local day", "hyperparameters": "OpenSTEF library defaults, seed fixed",
-               "data": {"complete_hours": hours, "first_hour": y.first_valid_index(), "last_hour": y.last_valid_index(),
-                        "icon_runs": len(runs), "first_icon_run": runs[0].run_utc if runs else None},
-               "weather_input": "OpenSTEF models: windspeed = mean as-of ICON hub-height wind (80/120 m) at the "
-                                "Kartli/Ruisi and Zemo points, used where known (WindPowerFeatureAdder); the "
-                                "weather_features lists only columns that passed the tournament's 80 % filter; "
-                                "Chronos-2: GSE history only",
-               "variants": variants, "intervals": intervals,
-               "interval_rule": "P10-P90 shown only where out-of-sample coverage is within 0.05 of 0.80 "
-                                "on >= 200 cases",
-               "eval_seconds": round(time.monotonic() - t0), "issue": rep.get("issue")}
+        rep.update({
+            "evaluated_at": now.isoformat(), "openstef_version": oe.OPENSTEF_VERSION,
+            "chronos_checkpoint": {"size": oe.CHRONOS_SIZE, "revision": oe.CHRONOS_REVISIONS[oe.CHRONOS_SIZE]},
+            "horizons_h": list(OPENSTEF_HORIZONS), "min_days": tournament.MIN_DAYS,
+            "independence_unit": "local day", "hyperparameters": "OpenSTEF library defaults, seed fixed",
+            "data": {"complete_hours": int(y.notna().sum()), "first_hour": y.first_valid_index(),
+                     "last_hour": y.last_valid_index(), "icon_runs": len(runs),
+                     "first_icon_run": runs[0].run_utc if runs else None},
+            "weather_input": "Same eligibility rule as every model: a weather column (and the windspeed proxy "
+                             "derived from it) is used only if known for >= 80 % of the training rows; "
+                             "weather_features lists the columns actually used. Chronos-2: GSE history only.",
+            "variants": variants, "intervals": intervals,
+            "interval_rule": "P10-P90 shown only where out-of-sample coverage is within 0.05 of 0.80 on >= 200 cases",
+            "eval_seconds": round(time.monotonic() - t0)})
         result["evaluated"] = True
-
-    state = json.loads((out / "state.json").read_text()) if (out / "state.json").exists() else {}
-    last_issue = (rep.get("issue") or {}).get("issued_at")
-    if not state.get("last_cutoff"):
-        result["issue"] = "no baseline cutoff yet"
-    elif last_issue and now - datetime.fromisoformat(last_issue) < OPENSTEF_ISSUE_EVERY:
-        result["issue"] = "not due"
-    else:
-        cutoff = datetime.fromisoformat(state["last_cutoff"])
-        seen = y[y.index + pd.Timedelta(hours=1) <= pd.Timestamp(cutoff)]
-        issue_t = seen.last_valid_index() + pd.Timedelta(hours=1) if seen.notna().any() else None
-        prev_cut = (rep.get("issue") or {}).get("cutoff")
-        if issue_t is None:
-            result["issue"] = "no complete hour"
-        elif prev_cut and datetime.fromisoformat(prev_cut) >= cutoff:
-            result["issue"] = "no new cutoff"
-        else:
-            t0 = time.monotonic()
-            run = asof(runs, now) if runs else None
-            validated = (rep.get("intervals") or {}).get("icon_openmeteo_local_weather") or {}
-            validated = {**validated, **{k: v for k, v in ((rep.get("intervals") or {}).get("gse_only") or {}).items()
-                                         if k == "openstef_chronos2"}}
-            recs, irep = oe.issue(y[y.index < issue_t], issue_t, cutoff, now, weather=weather, validated=validated,
-                                  weather_run=run.run_utc if run else None,
-                                  inputs_sha256=_hash(obs[obs.index <= pd.Timestamp(cutoff)].iloc[-28 * 480:]))
-            added = ledger.append(out, recs)
-            rep["issue"] = {"issued_at": now.isoformat(), "cutoff": cutoff.isoformat(), **irep, "records": added,
-                            "weather_run": run.run_utc.isoformat() if run else None,
-                            "seconds": round(time.monotonic() - t0)}
-            result["issue"] = {"records": added, "cutoff": cutoff.isoformat()}
-    rep_path.write_text(json.dumps(rep, indent=1, default=str) + "\n")
+        rep_path.write_text(json.dumps(rep, indent=1, default=str) + "\n")
     return result
 
 
@@ -414,6 +452,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         result = {"issue": cmd_issue, "backtest": cmd_backtest}[a.cmd](a.data_dir, a.out_dir, now)
     print(json.dumps(result, default=str))
+    if a.cmd == "openstef" and result.get("failed"):
+        print("ALERT: OpenSTEF issue produced no forecast records", file=sys.stderr)
+        return 2  # the workflow still commits the attempt status, then the run is marked failed
     if a.cmd == "sources" and result["health"]["alert"]:
         print("ALERT: " + "; ".join(result["health"]["alert"]), file=sys.stderr)
         return 2  # partial results are still committed by the workflow; the run is then marked failed

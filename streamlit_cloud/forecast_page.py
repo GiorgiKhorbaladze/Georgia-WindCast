@@ -230,6 +230,9 @@ def openstef_summary(rep: dict | None, board: dict | None) -> dict | None:
         if rows:
             df = pd.DataFrame(rows)
             hs = set.intersection(*(set(g.horizon_h) for _, g in df.groupby("model_id")))
+            if not hs:  # models scored on disjoint horizons: no fair comparison, nothing selected (W76-5)
+                selected = {"model_id": None, "variant": name, "mean_mae": None, "horizons": []}
+                break
             mean = df[df.horizon_h.isin(hs)].groupby("model_id")["mae"].mean()
             selected = {"model_id": mean.idxmin(), "variant": name, "mean_mae": float(mean.min()),
                         "horizons": sorted(int(h) for h in hs)}
@@ -256,14 +259,18 @@ def _openstef(rep: dict | None, board: dict | None, lang: str) -> None:
     issue = rep.get("issue") or {}
     data = rep.get("data") or {}
     ui.cards([
-        ui.card(tr("os_selected", lang), model_name(sel["model_id"], lang) if sel else "-", "",
-                tr("os_selected_sub", lang, mae=f"{sel['mean_mae']:.1f}") if sel else ""),
+        ui.card(tr("os_selected", lang), model_name(sel["model_id"], lang) if sel and sel["model_id"] else "-", "",
+                tr("os_selected_sub", lang, mae=f"{sel['mean_mae']:.1f}") if sel and sel["model_id"]
+                else tr("os_no_common", lang) if sel else ""),
         ui.card(tr("os_issued", lang), _local(issue.get("issued_at")), "",
                 tr("os_cutoff", lang, t=_local(issue.get("cutoff")))),
         ui.card(tr("os_evaluated", lang), _local(rep.get("evaluated_at")), "", f"OpenSTEF {rep.get('openstef_version', '')}"),
         ui.card(tr("os_data", lang), str(data.get("complete_hours", 0)), tr("os_hours", lang),
                 tr("os_icon_runs", lang, n=data.get("icon_runs", 0))),
     ])
+    attempt = rep.get("issue_attempt") or {}
+    if attempt.get("status") in ("failed", "partial"):
+        st.caption(tr(f"os_attempt_{attempt['status']}", lang, t=_local(attempt.get("attempted_at"))))
     ui.note(tr("os_note", lang, days=fgate.MIN_DAYS, cases=fgate.MIN_CASES))
     if not summ["variants"]:
         st.info(tr("fc_no_cases", lang))

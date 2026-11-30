@@ -35,6 +35,29 @@ jobs:
           uv pip install -p .venv-col -r streamlit_cloud/collector-requirements.txt
           .venv-col/bin/python streamlit_cloud/collector.py --help >/dev/null
 
+  openstef-engine:
+    name: OpenSTEF engine acceptance (real models, CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: "0.11.32"
+      - name: Install the exact OpenSTEF workflow requirements
+        run: |
+          uv venv -p 3.12 .venv-os
+          uv pip install -p .venv-os -r streamlit_cloud/forecast-openstef-requirements.txt pytest==8.4.2 httpx==0.28.1 defusedxml==0.7.1
+      - name: Real-engine tests (XGBoost, LightGBM, Chronos-2 at the pinned revision; synthetic data)
+        working-directory: streamlit_cloud
+        env:
+          OPENSTEF_CHRONOS_TEST: "1"
+          HF_HUB_DISABLE_TELEMETRY: "1"
+          PYTHONPATH: ".:../backend"
+        run: ../.venv-os/bin/python -m pytest -q --noconftest tests/test_openstef.py -k "not page and not selected and not publication and not w76_5"
+
   map-browser:
     name: System map browser regression (Chromium, KA/EN, desktop/phone)
     runs-on: ubuntu-latest

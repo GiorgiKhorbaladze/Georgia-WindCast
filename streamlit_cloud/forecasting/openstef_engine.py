@@ -51,7 +51,8 @@ def _quiet() -> None:
 
 def windspeed(df: pd.DataFrame) -> pd.Series:
     """Mean hub-height wind speed at the wind-farm points, as-of columns ``point:variable``.
-    NaN where no as-of weather was known (never filled)."""
+    NaN where no as-of weather was known (never filled). Callers pass only the eligible feature
+    columns, so a column removed by the tournament's coverage filter can never come back here."""
     cols = [f"{p}:{v}" for p in FARM_POINTS for v in HUB_SPEED if f"{p}:{v}" in df.columns]
     if not cols:
         return pd.Series(np.nan, index=df.index)
@@ -62,7 +63,7 @@ def _frame(rows: pd.DataFrame, feats: list[str], with_target: bool) -> pd.DataFr
     """OpenSTEF layout: index = target hour (UTC), column ``load`` = target, plus features known at
     the issue time. Rows are on a regular hourly grid; missing hours stay NaN."""
     out = rows[feats].copy()
-    out["windspeed"] = windspeed(rows)
+    out["windspeed"] = windspeed(rows[feats])  # only from columns that passed the coverage filter (W76-2)
     out.index = pd.DatetimeIndex(rows["target_start"]).tz_convert("UTC")
     out["load"] = rows["y"].to_numpy(dtype=float) if with_target else np.nan
     out = out[~out.index.duplicated(keep="last")].sort_index()
@@ -305,58 +306,90 @@ MODEL_VERSION = f"openstef-{OPENSTEF_VERSION}/1"
 FEATURE_VERSION = "tournament-design/asof-icon-east/1"
 
 
-def issue(y: pd.Series, issue_t: pd.Timestamp, cutoff, issued, weather=None, kinds=("xgboost", "lgbm", "chronos2"),
+def issue(y: pd.Series, issue_t: pd.Timestamp, cutoff, clock, weather=None, kinds=("xgboost", "lgbm", "chronos2"),
           validated: dict | None = None, horizons=ISSUE_HORIZONS, log=lambda m: None, weather_run=None,
-          inputs_sha256: str = "") -> tuple[list, dict]:
+          inputs_sha256: str = "", skip: dict | None = None) -> tuple[list, dict]:
     """Forecast records for the hours [issue_t+h-1, issue_t+h), h in ``horizons``, from data known at
-    issue_t (the last complete hour ends at issue_t <= cutoff). Each (model, horizon) is trained on
-    complete history only; failures are isolated and reported. P10/P90 are written only for the
-    (model, horizon) pairs whose interval passed out-of-sample validation (``validated``)."""
+    issue_t (the last complete hour ends at issue_t <= cutoff).
+
+    Timing (QA W76-1): ``clock()`` is read AFTER all predictions are computed; that instant is the
+    recorded ``issued_at``, and every hour already over (valid_to <= issued_at) or starting before the
+    data cutoff is dropped then, so computation time can never make a record look timelier.
+
+    Inputs: features only from the tournament-eligible columns (W76-2); ``weather_run`` is the run the
+    features actually used (as-of issue_t), recorded only on records whose inputs contained weather
+    (W76-3). ``skip`` = {model_id: {horizon,...}} already in the ledger for this cutoff (retry only the
+    missing keys, W76-4). P10/P90 only for validated (model, horizon) pairs."""
     from forecasting import tournament as T
     from forecasting.contract import ForecastRecord
 
-    validated = validated or {}
-    records, report = [], {"models": {}, "issue_hour": issue_t.isoformat()}
+    validated, skip = validated or {}, skip or {}
+    preds: list[tuple] = []  # (model_id, h, q, uses_weather)
+    report: dict = {"models": {}, "issue_hour": issue_t.isoformat()}
     for kind in kinds:
         model_id = f"openstef_{kind}"
-        done, notes = 0, []
+        notes: list[str] = []
+        errors = 0
         for h in horizons:
+            if h in skip.get(model_id, set()):
+                continue
             try:
                 X = T.design(y, h, weather)
                 if issue_t not in X.index:
                     notes.append(f"h={h}: no feature row at issue hour")
                     continue
                 row = X.loc[[issue_t]]
-                train = X[(X["target_start"] + pd.Timedelta(hours=1) <= issue_t)].dropna(subset=["y", "lag1"])
                 if row["lag1"].isna().any():
                     notes.append(f"h={h}: last hour incomplete")
                     continue
-                feats = [c for c in X.columns if c not in ("y", "target_start")
-                         and (c in T.BASE_FEATURES or train[c].notna().mean() >= T.WEATHER_MIN_TRAIN_COVERAGE)]
+                train = X[(X["target_start"] + pd.Timedelta(hours=1) <= issue_t)].dropna(subset=["y", "lag1"])
+                feats = eligible_features(X, train)
                 if kind == "chronos2":
                     q = chronos_quantiles(y, pd.DatetimeIndex([issue_t]), h).iloc[0]
                     q = q.clip(lower=0.0, upper=float(train["y"].max()) * 1.1)
+                    uses_weather = False
                 else:
                     q = fit_predict_quantiles(kind, train, row, feats, h).iloc[0]
+                    uses_weather = any(c not in T.BASE_FEATURES for c in feats) and \
+                        bool(row[[c for c in feats if c not in T.BASE_FEATURES]].notna().any(axis=None))
             except InsufficientData as exc:
                 notes.append(f"h={h}: {exc}")
                 continue
             except Exception as exc:  # one failing horizon never stops the others
+                errors += 1
                 notes.append(f"h={h}: error {type(exc).__name__}")
                 log(f"{model_id} h={h}: {exc}")
                 continue
             if not np.isfinite(q["q50"]):
+                errors += 1
                 notes.append(f"h={h}: non-finite")
                 continue
-            start = (issue_t + pd.Timedelta(hours=h - 1)).to_pydatetime()
-            if start < cutoff or start + timedelta(hours=1) <= issued:
-                continue  # already observed or already over at issue time: never issued
-            band = bool(validated.get(model_id, {}).get(str(h), {}).get("validated"))
-            uses_weather = kind != "chronos2" and bool(windspeed(row).notna().any())
-            records.append(ForecastRecord(model_id, MODEL_VERSION, FEATURE_VERSION, "1h", issued, cutoff,
-                                          weather_run if uses_weather else None, start, start + timedelta(hours=1), round(float(q["q50"]), 4),
-                                          round(float(q["q10"]), 4) if band else None,
-                                          round(float(q["q90"]), 4) if band else None, "none", inputs_sha256))
-            done += 1
-        report["models"][model_id] = {"issued_hours": done, "notes": notes[:20]}
+            preds.append((model_id, h, q, uses_weather))
+        report["models"][model_id] = {"notes": notes[:20], "errors": errors}
+    issued = clock()  # forecasts are complete only now
+    records = []
+    for model_id, h, q, uses_weather in preds:
+        start = (issue_t + pd.Timedelta(hours=h - 1)).to_pydatetime()
+        if start < cutoff or start + timedelta(hours=1) <= issued:
+            report["models"][model_id].setdefault("expired_before_ready", []).append(h)
+            continue  # already observed, or already over when the forecast became available
+        band = bool(validated.get(model_id, {}).get(str(h), {}).get("validated"))
+        records.append(ForecastRecord(model_id, MODEL_VERSION, FEATURE_VERSION, "1h", issued, cutoff,
+                                      weather_run if uses_weather else None, start, start + timedelta(hours=1),
+                                      round(float(q["q50"]), 4),
+                                      round(float(q["q10"]), 4) if band else None,
+                                      round(float(q["q90"]), 4) if band else None, "none", inputs_sha256))
+    for model_id, m in report["models"].items():
+        m["issued_hours"] = sorted(int((r.valid_from_utc - issue_t.to_pydatetime()) / timedelta(hours=1)) + 1
+                                   for r in records if r.model_id == model_id)
+    report["issued_at"] = issued.isoformat()
     return records, report
+
+
+def eligible_features(X: pd.DataFrame, train: pd.DataFrame) -> list[str]:
+    """The tournament's rule, identical for every model: base features always; a weather column only
+    if known for >= WEATHER_MIN_TRAIN_COVERAGE of the training rows."""
+    from forecasting import tournament as T
+
+    return [c for c in X.columns if c not in ("y", "target_start")
+            and (c in T.BASE_FEATURES or train[c].notna().mean() >= T.WEATHER_MIN_TRAIN_COVERAGE)]
