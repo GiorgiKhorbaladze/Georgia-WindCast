@@ -1,4 +1,4 @@
 model_id,model_version,issued,day,forecast_mwh,actual_mwh,complete
-openstef_xgboost,openstef-4.7.1/1,2026-11-30 11:57:27+00:00,2026-12-01,2348.0522,1293.5142462000001,False
-openstef_lgbm,openstef-4.7.1/1,2026-11-30 11:57:27+00:00,2026-12-01,1541.451,1293.5142462000001,False
-openstef_chronos2,openstef-4.7.1/1,2026-11-30 11:57:27+00:00,2026-12-01,762.5178,1293.5142462000001,False
+openstef_xgboost,openstef-4.7.1/1,2026-11-30 11:57:27+00:00,2026-12-01,2348.0522,1369.3437697,False
+openstef_lgbm,openstef-4.7.1/1,2026-11-30 11:57:27+00:00,2026-12-01,1541.451,1369.3437697,False
+openstef_chronos2,openstef-4.7.1/1,2026-11-30 11:57:27+00:00,2026-12-01,762.5178,1369.3437697,False
