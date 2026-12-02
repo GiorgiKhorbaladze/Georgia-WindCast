@@ -1,6 +1,6 @@
 {
   "era5": "unchanged",
-  "forecast": "failed: timeout",
+  "forecast": "failed: client_error",
   "hist_forecast": "unchanged",
-  "last_run_at": "2026-12-02T18:30:55.944046+00:00"
+  "last_run_at": "2026-12-02T18:45:39.502988+00:00"
 }
