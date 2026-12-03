@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import timezone, UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -310,3 +310,238 @@ def test_sources_workflow_commits_partial_results_then_fails_on_alert():
 def test_scheduled_collection_is_off_until_the_owner_enables_it():
     wf = (Path(__file__).resolve().parents[2] / ".github/workflows/weather-sources.yml").read_text(encoding="utf-8")
     assert "if: github.event_name == 'workflow_dispatch' || vars.WEATHER_SOURCES_ENABLED == 'true'" in wf
+
+
+class MultiRunS3(FakeS3):
+    """The same fake files published for several runs (each run complete)."""
+
+    def __init__(self, steps, runs):
+        super().__init__(steps)
+        base = dict(self.files)
+        self.files = {}
+        for run in runs:
+            for url, body in base.items():
+                self.files[url.replace(RUN.strftime("%Y%m%d/%Hz"), run.strftime("%Y%m%d/%Hz"))
+                                .replace(RUN.strftime("%Y%m%d%H%M%S"), run.strftime("%Y%m%d%H%M%S"))] = body
+
+
+def test_skipped_schedule_runs_are_backfilled_newest_first_with_real_retrieval_times(tmp_path):
+    steps = (0, 3, 6)
+    older, mid, new = RUN - timedelta(hours=12), RUN - timedelta(hours=6), RUN
+    s3 = MultiRunS3(steps, [older])
+    t0 = older + timedelta(hours=8)
+    assert ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), t0, steps, clock=lambda: t0)["result"] == "stored"
+    # the schedule skipped the next cycle; by the next run two newer runs are complete
+    s3 = MultiRunS3(steps, [older, mid, new])
+    clock = iter([new + timedelta(hours=8, minutes=1), new + timedelta(hours=8, minutes=2)])
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), new + timedelta(hours=8), steps,
+                     clock=lambda: next(clock))
+    assert res["run"] == new.isoformat() and res["backfilled"] == [mid.isoformat()]
+    runs = {r.run_utc: r.retrieved_utc for r in ws.available_runs(tmp_path, "ecmwf")}
+    assert set(runs) == {older, mid, new}
+    # the backfilled run is available only from its real retrieval time: no look-ahead for as-of use
+    assert runs[mid] == new + timedelta(hours=8, minutes=2) and runs[mid] > runs[new]
+    entry = {e["run"]: e for e in json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"]}
+    assert entry[mid.isoformat()]["backfilled"] is True and entry[new.isoformat()]["backfilled"] is False
+    n = s3.requests
+    again = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), new + timedelta(hours=8), steps)
+    assert again["result"] == "unchanged" and s3.requests - n <= 2
+
+
+def test_backfill_is_bounded_and_never_reaches_before_the_first_stored_run(tmp_path):
+    steps = (0, 3, 6)
+    runs = [RUN - timedelta(hours=6 * k) for k in range(6)]
+    s3 = MultiRunS3(steps, runs)
+    first = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), RUN + timedelta(hours=8), steps)
+    assert first["backfilled"] == [] and len(ws.available_runs(tmp_path, "ecmwf")) == 1  # nothing historical
+    oldest = RUN
+    s3 = MultiRunS3(steps, runs + [RUN + timedelta(hours=6 * k) for k in range(1, 5)])
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), RUN + timedelta(hours=32), steps)
+    assert len(res["backfilled"]) == ws.MAX_HISTORICAL_PER_CALL and res["run"] == (RUN + timedelta(hours=24)).isoformat()
+    assert all(r.run_utc >= oldest for r in ws.available_runs(tmp_path, "ecmwf"))
+
+
+def test_sources_job_also_follows_the_collector_and_is_throttled():
+    wf = (Path(__file__).resolve().parents[2] / ".github/workflows/weather-sources.yml").read_text(encoding="utf-8")
+    assert 'workflows: ["Collect GSE wind data"]' in wf and 'cron: "35 * * * *"' in wf
+    assert 'THROTTLE_MINUTES: "55"' in wf and "health.json" in wf
+    # the throttle runs before any install or provider request; every later step honours it
+    assert wf.index("Throttle") < wf.index("Install pinned dependencies") < wf.index("Reserve the Visual Crossing")
+    after = wf[wf.index("Throttle"):]
+    for step in ("Install pinned dependencies", "Reserve the Visual Crossing", "Collect new runs", "Commit and push"):
+        block = after[after.index(step):after.index(step) + 120]
+        assert "if: env.SKIP != '1'" in block, step
+    assert "if: github.event_name == 'workflow_dispatch' || vars.WEATHER_SOURCES_ENABLED == 'true'" in wf
+
+
+def test_keep_awake_job_is_throttled_read_only_and_pausable():
+    root = Path(__file__).resolve().parents[2]
+    wf = (root / ".github/workflows/keep-app-awake.yml").read_text(encoding="utf-8")
+    assert 'workflows: ["Collect GSE wind data"]' in wf and "schedule:" in wf
+    assert 'THROTTLE_HOURS: "3"' in wf and "vars.KEEP_AWAKE_PAUSED != 'true'" in wf
+    assert "contents: write" not in wf and "secrets." not in wf and "push" not in wf
+    assert "playwright@1.65.1" in wf and "keep_awake_gate.py" in wf
+    # the visit is its own job named "visit", run only when the gate allows it (W78-1)
+    assert "\n  visit:\n    needs: gate\n    if: needs.gate.outputs.visit == 'true'" in wf
+    assert wf.index("run: python3 streamlit_cloud/tools/keep_awake_gate.py") < wf.index("run: node streamlit_cloud/tools/wake_app.cjs")
+    script = (root / "streamlit_cloud/tools/wake_app.cjs").read_text(encoding="utf-8")
+    assert "get this app back up" in script and "process.exit(ready ? 0 : 1)" in script
+
+
+def _gate():
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / "tools" / "keep_awake_gate.py"
+    spec = importlib.util.spec_from_file_location("keep_awake_gate", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _simulate(hours=24, every_min=15, fail_at=(), cron_every_h=None, manual_at=()):
+    """GitHub-like history: each trigger runs the gate; a visit job runs only if allowed. Only
+    successful runs are listed by the API (status=success), newest first, as in the gate."""
+    g = _gate()
+    t0 = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    history, visits = [], []  # history: dicts {conclusion, jobs}
+    events = [(t0 + timedelta(minutes=m), "workflow_run") for m in range(0, hours * 60, every_min)]
+    if cron_every_h:
+        events += [(t0 + timedelta(hours=h, minutes=41), "schedule") for h in range(0, hours, cron_every_h)]
+    events += [(t0 + timedelta(minutes=m), "workflow_dispatch") for m in manual_at]
+    for now, event in sorted(events):
+        successes = [r for r in reversed(history) if r["conclusion"] == "success"]
+        last = g.last_verified_visit(successes, lambda r: r["jobs"])
+        if g.should_visit(now, last, event, 3):
+            ok = (now - t0).total_seconds() // 60 not in fail_at
+            history.append({"conclusion": "success" if ok else "failure",
+                            "jobs": [{"name": "gate", "conclusion": "success"},
+                                     {"name": "visit", "conclusion": "success" if ok else "failure",
+                                      "completed_at": (now + timedelta(minutes=2)).isoformat()}]})
+            visits.append(((now - t0).total_seconds() / 3600, ok, event))
+        else:  # throttled: the run succeeds, but its visit job is skipped
+            history.append({"conclusion": "success", "jobs": [{"name": "gate", "conclusion": "success"},
+                                                             {"name": "visit", "conclusion": "skipped"}]})
+    return visits
+
+
+def test_w78_1_frequent_triggers_still_visit_about_every_3_hours():
+    visits = _simulate()
+    hours = [h for h, ok, _ in visits if ok]
+    assert len(hours) == 8 and hours[0] == 0  # 24 h / 3 h, starting at the first trigger
+    gaps = [b - a for a, b in zip(hours, hours[1:])]
+    assert all(3 <= g <= 3.25 + 1e-9 for g in gaps)  # the next 15-minute trigger after 3 h
+
+
+def test_w78_1_skipped_checks_never_advance_and_failed_visits_do_not_count():
+    visits = _simulate(fail_at={195})  # the second visit (03:15, 3 h after the 00:02 completion) fails
+    assert (3.25, False, "workflow_run") in visits
+    assert visits[visits.index((3.25, False, "workflow_run")) + 1][:2] == (3.5, True)  # retried at the next trigger
+    assert all(ok for h, ok, _ in visits if h != 3.25)
+
+
+def test_w78_1_cron_fallback_and_manual_bypass():
+    only_cron = _simulate(every_min=24 * 60, cron_every_h=4)  # collector silent: the 4-hourly cron visits
+    assert len([1 for _h, ok, e in only_cron if ok and e == "schedule"]) >= 5
+    manual = _simulate(manual_at=(30,))
+    assert (0.5, True, "workflow_dispatch") in manual  # manual dispatch always visits, despite the throttle
+    g = _gate()
+    now = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
+    assert g.should_visit(now, None, "schedule", 3)  # no verified visit yet
+    assert not g.should_visit(now, now - timedelta(hours=1), "workflow_run", 3)
+
+
+# ---------------------------------------------------------------- W78-2 acceptance (provenance by age)
+
+def _seed(tmp_path, runs, steps=(0, 3, 6)):
+    """Store each run once, oldest first, as a normal on-time collection."""
+    for run in sorted(runs):
+        s3 = MultiRunS3(steps, [run])
+        t = run + timedelta(hours=8)
+        assert ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), t, steps, clock=lambda t=t: t)["result"] == "stored"
+
+
+def _entries(tmp_path):
+    return {e["run"]: e for e in json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"]}
+
+
+class TickClock:
+    def __init__(self, start):
+        self.t = start
+
+    def __call__(self):
+        self.t += timedelta(minutes=1)
+        return self.t
+
+
+def test_w78_2_newest_already_stored_one_older_gap_is_marked_backfilled(tmp_path):
+    steps = (0, 3, 6)
+    a, gap, newest = RUN - timedelta(hours=12), RUN - timedelta(hours=6), RUN
+    _seed(tmp_path, [a, newest])
+    s3 = MultiRunS3(steps, [a, gap, newest])
+    now = newest + timedelta(hours=8)
+    clock = TickClock(now)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=clock)
+    m = _entries(tmp_path)
+    assert res["backfilled"] == [gap.isoformat()] and res["newest_complete"] == newest.isoformat()
+    assert m[gap.isoformat()]["backfilled"] is True and m[newest.isoformat()]["backfilled"] is False
+    assert m[gap.isoformat()]["retrieved"] == (now + timedelta(minutes=1)).isoformat()  # its own real time
+
+
+def test_w78_2_newest_stored_two_older_gaps_fetch_only_one_per_call(tmp_path):
+    steps = (0, 3, 6)
+    a, g1, g2, newest = (RUN - timedelta(hours=18), RUN - timedelta(hours=12), RUN - timedelta(hours=6), RUN)
+    _seed(tmp_path, [a, newest])
+    s3 = MultiRunS3(steps, [a, g1, g2, newest])
+    now = newest + timedelta(hours=8)
+    first = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=TickClock(now))
+    assert first["backfilled"] == [g2.isoformat()]  # newest gap first, and only one historical download
+    assert g1.isoformat() not in _entries(tmp_path)
+    second = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now + timedelta(hours=1), steps,
+                        clock=TickClock(now + timedelta(hours=1)))
+    m = _entries(tmp_path)
+    assert second["backfilled"] == [g1.isoformat()] and m[g1.isoformat()]["backfilled"] is True
+    assert m[g1.isoformat()]["retrieved"] > m[g2.isoformat()]["retrieved"]  # each keeps its real retrieval time
+
+
+def test_w78_2_newest_missing_plus_older_gap(tmp_path):
+    steps = (0, 3, 6)
+    a, gap, newest = RUN - timedelta(hours=12), RUN - timedelta(hours=6), RUN
+    _seed(tmp_path, [a])
+    s3 = MultiRunS3(steps, [a, gap, newest])
+    now = newest + timedelta(hours=8)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=TickClock(now))
+    m = _entries(tmp_path)
+    assert res["run"] == newest.isoformat() and res["backfilled"] == [gap.isoformat()]
+    assert m[newest.isoformat()]["backfilled"] is False and m[gap.isoformat()]["backfilled"] is True
+
+
+def test_w78_2_first_ever_collection_stores_only_the_newest(tmp_path):
+    steps = (0, 3, 6)
+    s3 = MultiRunS3(steps, [RUN - timedelta(hours=6), RUN])
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), RUN + timedelta(hours=8), steps)
+    assert res["run"] == RUN.isoformat() and res["backfilled"] == []
+    assert list(_entries(tmp_path)) == [RUN.isoformat()] and _entries(tmp_path)[RUN.isoformat()]["backfilled"] is False
+
+
+def test_w78_2_retry_after_partial_failure_keeps_the_stored_run_and_recovers_the_rest(tmp_path, monkeypatch):
+    steps = (0, 3, 6)
+    a, gap, newest = RUN - timedelta(hours=12), RUN - timedelta(hours=6), RUN
+    _seed(tmp_path, [a])
+    s3 = MultiRunS3(steps, [a, gap, newest])
+    real = ws.fetch_run
+
+    def flaky(source, run, http, steps):
+        if run == gap:
+            raise ws.SourceError("gave up after retries")
+        return real(source, run, http, steps)
+
+    monkeypatch.setattr(ws, "fetch_run", flaky)
+    now = newest + timedelta(hours=8)
+    with pytest.raises(ws.SourceError):
+        ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=TickClock(now))
+    assert newest.isoformat() in _entries(tmp_path)  # written before the failure, not lost
+    monkeypatch.setattr(ws, "fetch_run", real)
+    later = now + timedelta(hours=1)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), later, steps, clock=TickClock(later))
+    m = _entries(tmp_path)
+    assert res["backfilled"] == [gap.isoformat()] and m[gap.isoformat()]["backfilled"] is True
+    assert m[newest.isoformat()]["backfilled"] is False and m[gap.isoformat()]["retrieved"] > m[newest.isoformat()]["retrieved"]

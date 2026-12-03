@@ -1,0 +1,69 @@
+name: Keep the Streamlit app awake
+
+# Streamlit Community Cloud puts a free app to sleep after about 12 hours without a visit, and the
+# next visitor sees a "Zzzz" page until someone presses its wake button (owner report, 03.12.2026).
+# The visit job opens the app in a real browser and presses that button if needed
+# (streamlit_cloud/tools/wake_app.cjs). Trigger: after each GSE collection (started externally about
+# every 15 minutes; GitHub's own cron skips most runs), plus a cron fallback. The gate job allows a
+# visit only if the last VERIFIED visit (a successful "visit" job) is THROTTLE_HOURS old or more
+# (streamlit_cloud/tools/keep_awake_gate.py); throttled or failed runs never count as visits.
+# Reads nothing private and writes nothing. Pause: repository variable KEEP_AWAKE_PAUSED=true.
+on:
+  workflow_run:
+    workflows: ["Collect GSE wind data"]
+    types: [completed]
+  schedule:
+    - cron: "41 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read  # to read this workflow's previous runs and jobs for the throttle
+
+concurrency:
+  group: keep-app-awake
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: github.event_name == 'workflow_dispatch' || vars.KEEP_AWAKE_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      visit: ${{ steps.decide.outputs.visit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: streamlit_cloud/tools
+      - name: Throttle on the last verified visit
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          THROTTLE_HOURS: "3"
+        run: python3 streamlit_cloud/tools/keep_awake_gate.py
+
+  visit:
+    needs: gate
+    if: needs.gate.outputs.visit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: streamlit_cloud/tools
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+      - name: Install Playwright (same version as the browser regression job)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.65.1
+          npx playwright install --with-deps chromium
+      - name: Visit the app (press the wake button if it sleeps)
+        env:
+          NODE_PATH: ${{ runner.temp }}/pw/node_modules
+        run: node streamlit_cloud/tools/wake_app.cjs
