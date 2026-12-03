@@ -36,9 +36,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           THROTTLE_HOURS: "3"
         run: |
-          last=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$REPO/actions/workflows/keep-app-awake.yml/runs?status=success&per_page=1" \
-            | python3 -c "import json,sys; r=json.load(sys.stdin)['workflow_runs']; print(r[0]['run_started_at'] if r else '')" || true)
+          runs="$RUNNER_TEMP/runs.json"
+          curl -fsS -o "$runs" -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/keep-app-awake.yml/runs?status=success&per_page=1" || true
+          last=$(jq -r '.workflow_runs[0].run_started_at // empty' "$runs" 2>/dev/null || true)
           if [ "$EVENT" != "workflow_dispatch" ] && [ -n "$last" ]; then
             age=$(( ( $(date -u +%s) - $(date -u -d "$last" +%s) ) / 3600 ))
             if [ "$age" -lt "$THROTTLE_HOURS" ]; then echo "last visit ${age} h ago: nothing to do"; echo "SKIP=1" >> "$GITHUB_ENV"; fi
