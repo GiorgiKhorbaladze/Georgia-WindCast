@@ -62,8 +62,9 @@ def period_payload(rows, now, refresh_failed):
 
 def render(lang, reader, now, live=None):
     """live: SourceCache.live_gse() result (shared bounded GSE poll) or None."""
-    durable = reader.balance(now - timedelta(hours=24), now, now)
-    rows = balance_view.merge_live(durable, (live or {}).get('balance', []))
+    start = now - timedelta(hours=24)
+    durable = reader.balance(start, now, now)
+    rows = balance_view.merge_live(durable, (live or {}).get('balance', []), start, now)
     failed = bool(getattr(reader, 'balance_error', None)) and not (live or {}).get('balance')
     failed = failed or bool((live or {}).get('errors', {}).get('gse'))
     sites = [

@@ -56,6 +56,36 @@ screenshots came from **different source periods** (19:57 vs 20:12), not from cl
 evidence of a GSE settlement rule, of physical national coverage, or of why those lines are
 excluded. The site may change; re-check its current asset names from the HTML.
 
+## Recovery and rollback of the balance CSV archive (QA W75-3)
+
+- **Versions:** the data branch can hold balance day files in **v1, v2 and v3** layouts side by
+  side.
+  - v1 and v2 rows are legacy, with line-based flows only.
+  - v3 rows carry raw, GSE-display and line-based columns.
+  - `store.parse_balance_csv` reads all three versions.
+  - `render_balance_csv` always writes v3, and legacy rows keep empty display columns.
+- **Atomic writes:** the collector writes each day file atomically (temporary file plus
+  `os.replace`). An interrupted run leaves the previous complete file, never a truncated one.
+- **Rollback rule:** code from before #75 cannot read v3 day files. Any rollback therefore keeps
+  the current `store.py` reader, by reverting only the other modules or by building the rollback on
+  top of this reader. Reverting `store.py` alone would make the collector reject migrated days.
+- **Recovery after a failed or partial update:**
+  1. Do not rewrite the data branch. Its git history keeps every earlier version of every day
+     file.
+  2. Leave existing day files as they are. Mixed v1/v2/v3 days are valid input.
+  3. Run the collector again. It merges new observations by exact label (`merge_balance`). It
+     re-fetches legacy rows only from genuine payloads and never relabels line-based flows as
+     display values.
+  4. Only if a day file is unreadable, restore that one file from the previous data-branch commit.
+     Then let the collector re-add later observations from GSE while they are still served
+     (about 10-14 days).
+- **Rehearsal:** `tests/test_w75.py::test_w75_3_mixed_archive_migrate_fail_and_recover_without_loss`
+  covers this procedure:
+  - a mixed v1/v2/v3 archive;
+  - a migrated day with a later observation;
+  - a failed write, which keeps the previous file;
+  - continued collection without loss.
+
 ## Historical findings (20.11.2026, kept for the record)
 
 Evidence base: the `data` branch (5,547 stored wind/balance periods, 08.11-20.11.2026) and 84

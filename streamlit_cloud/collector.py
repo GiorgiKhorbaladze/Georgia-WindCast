@@ -158,18 +158,24 @@ class Collector:
         path = self.data_dir / STATUS_PATH
         return json.loads(path.read_text("utf-8")) if path.exists() else {}
 
+    @staticmethod
+    def _write(path: Path, text: str) -> None:
+        """Atomic replace (QA W75-3): a failure mid-write leaves the previous complete file, never a
+        truncated one, so every day file stays readable by the (v1/v2/v3) reader."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            tmp.write_text(text, "utf-8")
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)  # never leave a partial file for the commit step
+
     def _save(self, status: dict) -> None:
         for day in sorted(self._dirty):
-            path = self.data_dir / day_path(day)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(render_day_csv(self._days[day]), "utf-8")
+            self._write(self.data_dir / day_path(day), render_day_csv(self._days[day]))
         for day in sorted(self._bdirty):
-            path = self.data_dir / balance_day_path(day)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(render_balance_csv(self._bdays[day]), "utf-8")
-        path = self.data_dir / STATUS_PATH
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(status, indent=2, sort_keys=True) + "\n", "utf-8")
+            self._write(self.data_dir / balance_day_path(day), render_balance_csv(self._bdays[day]))
+        self._write(self.data_dir / STATUS_PATH, json.dumps(status, indent=2, sort_keys=True) + "\n")
 
     # -- run
     def run(self, now: datetime | None = None) -> tuple[RunReport, int]:
