@@ -181,7 +181,7 @@ import json, re, sys
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-root, data, now, fail = Path(sys.argv[1]), Path(sys.argv[2]), datetime.fromisoformat(sys.argv[3]), sys.argv[4] == "fail"
+root, data, now, mode = Path(sys.argv[1]), Path(sys.argv[2]), datetime.fromisoformat(sys.argv[3]), sys.argv[4]
 revise = sys.argv[6] if len(sys.argv) > 6 else ""  # local "HH:MM" whose file GSE revised (wind value)
 sys.path.insert(0, str(root / "streamlit_cloud"))
 import httpx
@@ -201,15 +201,31 @@ def flaky(self, text, *a, **k):
     if "balance" in str(self):
         raise OSError("injected failure before the write")
     return real(self, text, *a, **k)
+out = {}
 try:
-    if fail:
+    if mode == "fail":
         with patch.object(Path, "write_text", flaky):
             c.run(now)
     else:
         report, code = c.run(now)
-        print(json.dumps({"balance_stored": report.balance_stored, "balance_errors": report.balance_errors}))
+        out.update(balance_stored=report.balance_stored, balance_errors=report.balance_errors)
 except OSError as exc:
-    print(json.dumps({"failed": str(exc)}))
+    out["failed"] = str(exc)
+if mode == "project":  # the retained presentation path, loaded INSIDE the rollback build
+    import importlib.util
+    import balance, balance_view, store, system_snapshot
+    spec = importlib.util.spec_from_file_location("rollback_app", root / "streamlit_cloud" / "app.py")
+    app = importlib.util.module_from_spec(spec); spec.loader.exec_module(app)
+    rows = [r for p in sorted((data / "balance").rglob("*.csv")) for r in store.parse_balance_csv(p.read_text())]
+    frame = app.balance_frame(rows)
+    csv = balance_view.csv_frame(frame)
+    csv["period_label_utc"] = csv["period_label_utc"].map(lambda t: t.isoformat())
+    csv["retrieved_at_utc"] = csv["retrieved_at_utc"].map(lambda t: t.isoformat())
+    out["modules"] = {m.__name__: m.__file__ for m in (collector, balance, balance_view, store, system_snapshot, app)}
+    out["projection"] = json.loads(csv.to_json(orient="records"))
+    end = max(r.period_label_utc for r in rows)
+    out["map_periods"] = len(system_snapshot.period_payload(rows, end, False))
+print(json.dumps(out))
 """
 
 
@@ -219,36 +235,33 @@ def _payload(label_utc):
 
 
 def _rollback_tree(tmp_path):
-    """Rollback build: the pre-#75 parser and collector (exact copies of fed7221) next to this
-    revision's store.py and the other current modules."""
+    """The documented rollback build: this revision's streamlit_cloud with ONLY collector.py reverted
+    to the exact pre-#75 version (fed7221); parser, store and presentation stay current."""
     import shutil
     tree = tmp_path / "rollback"
-    (tree / "streamlit_cloud").mkdir(parents=True)
+    (tree).mkdir()
     (tree / "backend").symlink_to(ROOT / "backend")
-    for f in ("store.py",):
-        shutil.copy(ROOT / "streamlit_cloud" / f, tree / "streamlit_cloud" / f)
-    (tree / "streamlit_cloud/balance.py").write_bytes((PRE75 / "balance.py.txt").read_bytes())
+    shutil.copytree(ROOT / "streamlit_cloud", tree / "streamlit_cloud",
+                    ignore=shutil.ignore_patterns("tests", "__pycache__", ".streamlit", "*.pyc"))
     (tree / "streamlit_cloud/collector.py").write_bytes((PRE75 / "collector.py.txt").read_bytes())
-    for f in ("forecasting",):  # imported lazily by the old collector for weather; not used here
-        if (ROOT / "streamlit_cloud" / f).exists():
-            (tree / "streamlit_cloud" / f).symlink_to(ROOT / "streamlit_cloud" / f)
     return tree
 
 
-def _run(tree, data, now, fail=False, revise=""):
+def _run(tree, data, now, fail=False, revise="", project=False):
     import json as _json
+    import os
     import subprocess
     import sys
-    out = subprocess.run([sys.executable, "-c", DRIVER, str(tree), str(data), now.isoformat(),
-                          "fail" if fail else "ok", str(ACT_XML), revise], capture_output=True, text=True, timeout=300)
+    mode = "fail" if fail else ("project" if project else "ok")
+    env = {**os.environ, "PYTHONPATH": ""}  # nothing from the forward build leaks into the rollback build
+    out = subprocess.run([sys.executable, "-c", DRIVER, str(tree), str(data), now.isoformat(), mode, str(ACT_XML),
+                          revise], capture_output=True, text=True, timeout=300, cwd=tree, env=env)
     assert out.returncode == 0, out.stderr[-2000:]
     return _json.loads(out.stdout.strip().splitlines()[-1])
 
 
 def test_w75_3_fixtures_are_exact_pre75_copies():
     import hashlib
-    assert hashlib.sha256((PRE75 / "balance.py.txt").read_bytes()).hexdigest() == \
-        "8c4c59622d97e8587cc906ceec935d746345c5303d3dfbb85dec8ba850e58438"
     assert hashlib.sha256((PRE75 / "collector.py.txt").read_bytes()).hexdigest() == \
         "8c3bc3972f165b2b9666cd2a80da5089e8facacbe511e4b7b2bf45ae6a90154c"
 
@@ -286,7 +299,7 @@ def test_w75_3_rollback_build_keeps_collecting_without_loss_and_forward_build_re
     assert day[later.period_label_utc] == later  # the later observation survived
     new = [r for t, r in day.items() if t not in {l1, l2, later.period_label_utc}]
     assert new and all(not r.has_display and r.import_mw is None and r.import_lines_mw is not None
-                       and r.parser_version == "gse-balance-03m/2" for r in new)  # line-based, never display
+                       for r in new)  # the old collector's flows are line-based, never display
     assert (bdir / "2026-11-12.csv").read_text() == before["2026-11-12.csv"]
     assert (bdir / "2026-11-13.csv").read_text() == before["2026-11-13.csv"]
 
@@ -326,7 +339,8 @@ def _forward_collect(data, now, revise_label=None):
 
 
 def test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_restored_forward(tmp_path):
-    """QA observation (PR #79), run with the ACTUAL rollback parser/collector on the changed bytes: if
+    """QA observation (PR #79), run with the ACTUAL documented rollback build (pre-#75 collector, current
+    parser) on the changed bytes: if
     GSE revises a file while the rollback build runs, the revised payload replaces the stored row as an
     honestly labelled line-based legacy row (newer source data; the earlier display row stays in the
     data branch's git history). The forward build re-parses the revised genuine payload, while GSE
@@ -355,11 +369,11 @@ def test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_resto
 
 
 def test_w75_3_supported_rollback_app_projection_is_semantically_consistent(tmp_path):
-    """The supported rollback set keeps this revision's presentation path (balance_view, app,
-    system_snapshot, i18n) with store.py; only the parser and collector are reverted. Run that
-    projection over v1/v2/v3 rows, migrated rows, a later observation and rows newly collected by
-    the rollback collector: headline consumption/import/export are GSE-display or unavailable, raw XML
-    consumption and line-based flows stay in their own labelled columns, nothing is mixed."""
+    """A FRESH subprocess runs exactly the documented rollback build (only collector.py reverted):
+    it collects with recorded payloads, then imports the retained app/presentation path from that
+    tree and projects v1/v2/v3 rows, migrated rows, a later observation and the new legacy rows.
+    Headline consumption/import/export are GSE-display or unavailable; raw XML consumption and
+    line-based flows stay in their own labelled columns; provenance kept; forward build recovers."""
     import hashlib
     from balance import parse_balance
     from store import balance_record
@@ -374,36 +388,41 @@ def test_w75_3_supported_rollback_app_projection_is_semantically_consistent(tmp_
                               hashlib.sha256(_payload(l1)).hexdigest())
     later = rec(datetime(2026, 11, 14, 21, 0, tzinfo=UTC))
     (bdir / "2026-11-14.csv").write_text(render_balance_csv([migrated, later]))
-    assert _run(_rollback_tree(tmp_path), data, RB_NOW)["balance_errors"] == 0
-    rows = [r for p in sorted(bdir.iterdir()) for r in parse_balance_csv(p.read_text())]
-    df = balance_view.frame(rows)
-    out = balance_view.csv_frame(df).set_index("period_label_utc")
-    for r in rows:
-        x = out.loc[pd.Timestamp(r.period_label_utc)]
+    tree = _rollback_tree(tmp_path)
+    res = _run(tree, data, RB_NOW, project=True)
+    assert res["balance_errors"] == 0 and res["balance_stored"] > 0
+    # every module of the retained presentation path was loaded from the rollback build itself
+    assert all(str(tree) in path for path in res["modules"].values())
+    assert res["modules"]["collector"].endswith("rollback/streamlit_cloud/collector.py")
+    rows = {r.period_label_utc: r for p in sorted(bdir.iterdir()) for r in parse_balance_csv(p.read_text())}
+    proj = {datetime.fromisoformat(x["period_label_utc"]): x for x in res["projection"]}
+    assert set(proj) == set(rows) and res["map_periods"] >= 1
+    for t, r in rows.items():
+        x = proj[t]
         assert x["consumption_xml_mw"] == r.consumption_mw  # raw XML consumption, always as published
+        assert x["payload_sha256"] == r.payload_sha256 and x["parser_version"] == r.parser_version
         if r.has_display:
             assert x["display_semantics"] == DISPLAY_SEMANTICS
             assert x["consumption_gse_display_mw"] == pytest.approx(r.generation_mw + r.import_mw - r.export_mw)
             assert (x["import_gse_display_mw"], x["export_gse_display_mw"]) == (r.import_mw, r.export_mw)
-        else:  # legacy (v1/v2 and rollback-collected): no headline values, line flows kept as lines
+        else:  # v1/v2 and rows written by the rollback collector: no headline values, lines as lines
             assert x["display_semantics"] == "legacy"
-            assert pd.isna(x["consumption_gse_display_mw"]) and pd.isna(x["import_gse_display_mw"])
-            assert (pd.isna(x["import_lines_mw"]) and r.import_lines_mw is None) or x["import_lines_mw"] == r.import_lines_mw
-        assert x["payload_sha256"] == r.payload_sha256 and x["parser_version"] == r.parser_version
-    v2 = out.loc[pd.Timestamp(d12)]
-    assert (v2["import_lines_mw"], v2["export_lines_mw"]) == (40.0, 10.0)  # gross line flows still available
-    assert pd.Timestamp(later.period_label_utc) in out.index
-    new = [r for r in rows if r.parser_version == "gse-balance-03m/2" and r.period_label_utc.day == 14]
-    assert new and all(not r.has_display for r in new)
-    # forward build: same projection, legacy rows upgraded from genuine payloads, nothing lost
+            assert x["consumption_gse_display_mw"] is None and x["import_gse_display_mw"] is None
+            assert x["import_lines_mw"] == r.import_lines_mw and x["export_lines_mw"] == r.export_lines_mw
+    assert (proj[d12]["import_lines_mw"], proj[d12]["export_lines_mw"]) == (40.0, 10.0)  # gross lines still there
+    assert proj[l1]["display_semantics"] == DISPLAY_SEMANTICS and later.period_label_utc in proj
+    new = [r for t, r in rows.items() if t.day == 14 and not r.has_display]
+    assert new and all(r.import_mw is None and r.import_lines_mw is not None for r in new)
+    # forward build: the same files, legacy rows of the day upgraded from genuine payloads, nothing lost
     _forward_collect(data, RB_NOW + timedelta(seconds=30))
-    after = [r for p in sorted(bdir.iterdir()) for r in parse_balance_csv(p.read_text())]
-    assert {r.period_label_utc for r in after} >= {r.period_label_utc for r in rows}
-    assert all(r.has_display for r in after if r.period_label_utc.day == 14)
+    after = {r.period_label_utc: r for p in sorted(bdir.iterdir()) for r in parse_balance_csv(p.read_text())}
+    assert set(after) >= set(rows) and after[later.period_label_utc] == later
+    assert all(after[r.period_label_utc].has_display for r in new)
+    assert all(after[r.period_label_utc].import_lines_mw == r.import_lines_mw for r in new)
 
 
 def test_w75_3_docs_restrict_the_rollback_set():
     doc = (Path(__file__).resolve().parents[2] / "docs/sources/balance-semantics.md").read_text(encoding="utf-8")
-    assert "Any other modules may be reverted" not in doc
-    for module in ("store.py", "balance_view.py", "app.py", "system_snapshot.py", "i18n.py"):
+    assert "Any other modules may be reverted" not in doc and "only `collector.py`" in doc
+    for module in ("balance.py", "store.py", "balance_view.py", "app.py", "system_snapshot.py", "i18n.py"):
         assert module in doc

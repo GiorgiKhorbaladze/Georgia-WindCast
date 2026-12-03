@@ -66,20 +66,21 @@ excluded. The site may change; re-check its current asset names from the HTML.
   - `render_balance_csv` always writes v3, and legacy rows keep empty display columns.
 - **Atomic writes:** the collector writes each day file atomically (temporary file plus
   `os.replace`). An interrupted run leaves the previous complete file, never a truncated one.
-- **Rollback rule (concrete, rehearsed):** the supported rollback build may revert **only the
-  parser and collector** (`balance.py`, `collector.py`, for example to the pre-#75 versions at
-  `fed7221`).
-  - These modules **must stay at this revision or later:** `store.py` (reader, writer and adapter)
-    and the semantics-aware presentation path, `balance_view.py`, `app.py`, `system_snapshot.py`
-    and `i18n.py`.
-  - The pre-#75 `app.py` is **not supported**. It would mix raw XML consumption with GSE-display
-    flows and ignore line-based columns (QA reproduction on PR #79).
-  - `store.py` carries the compatibility adapter. A record built by the pre-#75 collector
-    (`import_mw=b.imports` without display semantics) is stored as a **line-based legacy row**.
-    Its values move to `import_lines_mw`/`export_lines_mw` and are never relabelled as GSE display.
-    `balance_record` also accepts a pre-#75 `Balance`.
-  - `merge_balance` never replaces a row that has GSE-display data with a legacy row parsed from
-    the **same bytes**, so a rollback collector's revalidation cannot erase migrated values.
+- **Rollback rule (concrete, rehearsed):** the supported rollback build reverts only `collector.py`, for example to the pre-#75 version at `fed7221`.
+  - Everything else stays at this revision or later: the parser `balance.py`, `store.py` (reader,
+    writer and adapter), and the semantics-aware presentation path `balance_view.py`, `app.py`,
+    `system_snapshot.py`, `i18n.py`, `data.py` and `interchange.py`.
+  - Reverting the parser or the presentation path is **not supported**:
+    - `balance_view.py` needs `DISPLAY_SEMANTICS`, `decode_ties` and `line_net` from the current
+      `balance.py`;
+    - the pre-#75 `app.py` mixes raw XML consumption with GSE-display flows and ignores line columns
+      (QA reproductions on PR #79).
+  - The old collector builds records as `import_mw=b.imports` without display semantics. The
+    `store.py` adapter stores them as **line-based legacy rows**: the values move to
+    `import_lines_mw`/`export_lines_mw` and are never relabelled as GSE display.
+  - `merge_balance` never replaces a GSE-display row with a legacy row parsed from the same bytes.
+  - When the forward collector re-parses those bytes with display semantics, it upgrades the legacy
+    row.
   - In that rollback build, the retained presentation path shows legacy rows' headline values as
     unavailable. Raw XML consumption and line-based flows stay in their own labelled CSV columns
     (`test_w75_3_supported_rollback_app_projection_is_semantically_consistent`).
@@ -92,7 +93,8 @@ excluded. The site may change; re-check its current asset names from the HTML.
     - No label is lost.
     - Stale display values are never restored under the new digest.
     - Forward recovery needs the genuine revised payload to still be served.
-    - Rehearsed with the actual rollback parser/collector on the changed bytes by
+    - Rehearsed with the actual rollback build (pre-#75 collector, current parser) on the changed
+      bytes by
       `test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_restored_forward`.
   - Reverting `store.py` itself below #75 is **not supported**: older readers reject v3 day files.
 - **Recovery after a failed or partial update:**
@@ -107,8 +109,9 @@ excluded. The site may change; re-check its current asset names from the HTML.
      (about 10-14 days).
 - **Rehearsal:**
   - `tests/test_w75.py::test_w75_3_rollback_build_keeps_collecting_without_loss_and_forward_build_recovers`
-    runs the **actual rollback build**: the exact pre-#75 parser and collector, vendored in
-    `tests/fixtures/rollback_pre75` and hash-checked, with this `store.py`. Using recorded GSE
+    runs the **actual rollback build** in a fresh subprocess: this revision with only `collector.py`
+    replaced by the exact pre-#75 version, vendored in `tests/fixtures/rollback_pre75` and
+    hash-checked. Using recorded GSE
     payloads, it:
     1. injects a failed update, after which every file is unchanged;
     2. collects again: the migrated rows and the later observation are preserved, and new rows are

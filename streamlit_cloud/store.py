@@ -254,8 +254,11 @@ def merge_balance(existing: list[BalanceRecord], new: BalanceRecord) -> tuple[li
     a legacy row is only ever replaced from a genuinely re-fetched payload, never recomputed."""
     by_label = {r.period_label_utc: r for r in existing}
     old = by_label.get(new.period_label_utc)
-    if old is not None and old.payload_sha256 == new.payload_sha256 and old.parser_version == new.parser_version:
+    same_bytes = old is not None and old.payload_sha256 == new.payload_sha256
+    if same_bytes and old.parser_version == new.parser_version and old.has_display == new.has_display:
         return existing, False
+    # (a legacy row written by a rollback collector under the current parser version is upgraded
+    # when the forward collector re-parses the same bytes with display semantics)
     if old is not None and old.payload_sha256 == new.payload_sha256 and old.has_display and not new.has_display:
         return existing, False  # same bytes parsed by an older parser (rollback build): never drop display data
     by_label[new.period_label_utc] = new
