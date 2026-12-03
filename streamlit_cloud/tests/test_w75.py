@@ -167,3 +167,139 @@ def test_w75_3_mixed_archive_migrate_fail_and_recover_without_loss(tmp_path):
 def test_w75_3_recovery_procedure_is_documented():
     doc = (Path(__file__).resolve().parents[2] / "docs/sources/balance-semantics.md").read_text(encoding="utf-8")
     assert "Recovery and rollback" in doc and "v1, v2 and v3" in doc
+
+
+# ---------------------------------------------------------------- W75-3 rollback rehearsal
+
+ROOT = Path(__file__).resolve().parents[2]
+PRE75 = Path(__file__).resolve().parent / "fixtures" / "rollback_pre75"
+ACT_XML = ROOT / "backend/tests/fixtures/gse/real_act_15112026_0009.xml"
+RB_NOW = datetime(2026, 11, 14, 20, 20, tzinfo=UTC)
+
+DRIVER = r"""
+import json, re, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+root, data, now, fail = Path(sys.argv[1]), Path(sys.argv[2]), datetime.fromisoformat(sys.argv[3]), sys.argv[4] == "fail"
+sys.path.insert(0, str(root / "streamlit_cloud"))
+import httpx
+import collector
+act = Path(sys.argv[5]).read_bytes()
+NAME = re.compile(r"_(\d\d)(\d\d)(\d{4})_(\d\d)(\d\d)\.XML$")
+def handler(request):
+    dd, mm, yyyy, hh, mi = NAME.search(request.url.path.rsplit("/", 1)[-1]).groups()
+    body = act.replace(b"Time='15.11.2026 00:09:00'", f"Time='{dd}.{mm}.{yyyy} {hh}:{mi}:00'".encode(), 1)
+    return httpx.Response(200, content=body, headers={"content-type": "text/xml"})
+client = lambda: httpx.Client(transport=httpx.MockTransport(handler))
+c = collector.Collector(data, client, lookback_hours=1, deep_per_run=0)
+real = Path.write_text
+def flaky(self, text, *a, **k):
+    if "balance" in str(self):
+        raise OSError("injected failure before the write")
+    return real(self, text, *a, **k)
+try:
+    if fail:
+        with patch.object(Path, "write_text", flaky):
+            c.run(now)
+    else:
+        report, code = c.run(now)
+        print(json.dumps({"balance_stored": report.balance_stored, "balance_errors": report.balance_errors}))
+except OSError as exc:
+    print(json.dumps({"failed": str(exc)}))
+"""
+
+
+def _payload(label_utc):
+    local = (label_utc + timedelta(hours=4)).strftime("%d.%m.%Y %H:%M:00")
+    return ACT_XML.read_bytes().replace(b"Time='15.11.2026 00:09:00'", f"Time='{local}'".encode(), 1)
+
+
+def _rollback_tree(tmp_path):
+    """Rollback build: the pre-#75 parser and collector (exact copies of fed7221) next to this
+    revision's store.py and the other current modules."""
+    import shutil
+    tree = tmp_path / "rollback"
+    (tree / "streamlit_cloud").mkdir(parents=True)
+    (tree / "backend").symlink_to(ROOT / "backend")
+    for f in ("store.py",):
+        shutil.copy(ROOT / "streamlit_cloud" / f, tree / "streamlit_cloud" / f)
+    (tree / "streamlit_cloud/balance.py").write_bytes((PRE75 / "balance.py.txt").read_bytes())
+    (tree / "streamlit_cloud/collector.py").write_bytes((PRE75 / "collector.py.txt").read_bytes())
+    for f in ("forecasting",):  # imported lazily by the old collector for weather; not used here
+        if (ROOT / "streamlit_cloud" / f).exists():
+            (tree / "streamlit_cloud" / f).symlink_to(ROOT / "streamlit_cloud" / f)
+    return tree
+
+
+def _run(tree, data, now, fail=False):
+    import json as _json
+    import subprocess
+    import sys
+    out = subprocess.run([sys.executable, "-c", DRIVER, str(tree), str(data), now.isoformat(),
+                          "fail" if fail else "ok", str(ACT_XML)], capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr[-2000:]
+    return _json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_w75_3_fixtures_are_exact_pre75_copies():
+    import hashlib
+    assert hashlib.sha256((PRE75 / "balance.py.txt").read_bytes()).hexdigest() == \
+        "8c4c59622d97e8587cc906ceec935d746345c5303d3dfbb85dec8ba850e58438"
+    assert hashlib.sha256((PRE75 / "collector.py.txt").read_bytes()).hexdigest() == \
+        "8c3bc3972f165b2b9666cd2a80da5089e8facacbe511e4b7b2bf45ae6a90154c"
+
+
+def test_w75_3_rollback_build_keeps_collecting_without_loss_and_forward_build_recovers(tmp_path):
+    import hashlib
+    from balance import parse_balance
+    from store import balance_record
+    data = tmp_path / "data"
+    bdir = data / "balance/2026/11"
+    bdir.mkdir(parents=True)
+    # mixed archive: a v1 day, a v2 day, and a migrated v3 day with a later observation
+    d12, d13 = datetime(2026, 11, 12, 10, tzinfo=UTC), datetime(2026, 11, 13, 10, tzinfo=UTC)
+    (bdir / "2026-11-12.csv").write_text(_v2([rec(d12, display=False, imp=43.2, exp=21.5)]))
+    (bdir / "2026-11-13.csv").write_text(_v1([rec(d13, display=False, imp=None, exp=None)]))
+    l1, l2 = datetime(2026, 11, 14, 19, 30, tzinfo=UTC), datetime(2026, 11, 14, 19, 33, tzinfo=UTC)
+    migrated = [balance_record(t, parse_balance(_payload(t))[1], t + timedelta(seconds=40),
+                               hashlib.sha256(_payload(t)).hexdigest()) for t in (l1, l2)]
+    later = rec(datetime(2026, 11, 14, 21, 0, tzinfo=UTC))  # after the rollback window: must survive
+    (bdir / "2026-11-14.csv").write_text(render_balance_csv([*migrated, later]))
+    before = {p.name: p.read_text() for p in bdir.iterdir()}
+    tree = _rollback_tree(tmp_path)
+
+    # 1) the rollback build's update fails before writing: every file is left as it was
+    assert "failed" in _run(tree, data, RB_NOW, fail=True)
+    assert {p.name: p.read_text() for p in bdir.iterdir()} == before
+
+    # 2) the rollback build collects again with recorded payloads: no ImportError/AttributeError
+    res = _run(tree, data, RB_NOW)
+    assert res["balance_errors"] == 0 and res["balance_stored"] > 0
+    day = {r.period_label_utc: r for r in parse_balance_csv((bdir / "2026-11-14.csv").read_text())}
+    for m in migrated:  # same bytes re-read by the old parser: display data and provenance preserved
+        kept = day[m.period_label_utc]
+        assert kept.has_display and kept == m
+    assert day[later.period_label_utc] == later  # the later observation survived
+    new = [r for t, r in day.items() if t not in {l1, l2, later.period_label_utc}]
+    assert new and all(not r.has_display and r.import_mw is None and r.import_lines_mw is not None
+                       and r.parser_version == "gse-balance-03m/2" for r in new)  # line-based, never display
+    assert (bdir / "2026-11-12.csv").read_text() == before["2026-11-12.csv"]
+    assert (bdir / "2026-11-13.csv").read_text() == before["2026-11-13.csv"]
+
+    # 3) back to the forward build: everything is readable, and legacy rows are upgraded from payloads
+    from collector import Collector
+    import httpx
+    def handler(request):
+        import re as _re
+        dd, mm, yyyy, hh, mi = _re.search(r"_(\d\d)(\d\d)(\d{4})_(\d\d)(\d\d)\.XML$", request.url.path).groups()
+        t = datetime(int(yyyy), int(mm), int(dd), int(hh), int(mi), tzinfo=UTC) - timedelta(hours=4)
+        return httpx.Response(200, content=_payload(t), headers={"content-type": "text/xml"})
+    Collector(data, lambda: httpx.Client(transport=httpx.MockTransport(handler)), lookback_hours=1,
+              deep_per_run=0).run(RB_NOW + timedelta(seconds=30))
+    after = {r.period_label_utc: r for r in parse_balance_csv((bdir / "2026-11-14.csv").read_text())}
+    assert set(after) >= set(day) and after[later.period_label_utc] == later
+    assert all(after[r.period_label_utc].has_display for r in new)  # re-parsed from genuine payloads
+    assert all(after[r.period_label_utc].import_lines_mw == r.import_lines_mw for r in new)
+    assert len(parse_balance_csv((bdir / "2026-11-12.csv").read_text())) == 1
+    assert len(parse_balance_csv((bdir / "2026-11-13.csv").read_text())) == 1

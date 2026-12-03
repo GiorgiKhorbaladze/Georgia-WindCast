@@ -66,9 +66,16 @@ excluded. The site may change; re-check its current asset names from the HTML.
   - `render_balance_csv` always writes v3, and legacy rows keep empty display columns.
 - **Atomic writes:** the collector writes each day file atomically (temporary file plus
   `os.replace`). An interrupted run leaves the previous complete file, never a truncated one.
-- **Rollback rule:** code from before #75 cannot read v3 day files. Any rollback therefore keeps
-  the current `store.py` reader, by reverting only the other modules or by building the rollback on
-  top of this reader. Reverting `store.py` alone would make the collector reject migrated days.
+- **Rollback rule (concrete, rehearsed):** the supported rollback build keeps **this revision's
+  `store.py`**. Any other modules may be reverted, including the pre-#75 `balance.py` and
+  `collector.py` (`fed7221`).
+  - `store.py` carries the compatibility adapter. A record built by the pre-#75 collector
+    (`import_mw=b.imports` without display semantics) is stored as a **line-based legacy row**.
+    Its values move to `import_lines_mw`/`export_lines_mw` and are never relabelled as GSE display.
+    `balance_record` also accepts a pre-#75 `Balance`.
+  - `merge_balance` never replaces a row that has GSE-display data with a legacy row parsed from
+    the **same bytes**, so a rollback collector's revalidation cannot erase migrated values.
+  - Reverting `store.py` itself below #75 is **not supported**: older readers reject v3 day files.
 - **Recovery after a failed or partial update:**
   1. Do not rewrite the data branch. Its git history keeps every earlier version of every day
      file.
@@ -79,8 +86,18 @@ excluded. The site may change; re-check its current asset names from the HTML.
   4. Only if a day file is unreadable, restore that one file from the previous data-branch commit.
      Then let the collector re-add later observations from GSE while they are still served
      (about 10-14 days).
-- **Rehearsal:** `tests/test_w75.py::test_w75_3_mixed_archive_migrate_fail_and_recover_without_loss`
-  covers this procedure:
+- **Rehearsal:**
+  - `tests/test_w75.py::test_w75_3_rollback_build_keeps_collecting_without_loss_and_forward_build_recovers`
+    runs the **actual rollback build**: the exact pre-#75 parser and collector, vendored in
+    `tests/fixtures/rollback_pre75` and hash-checked, with this `store.py`. Using recorded GSE
+    payloads, it:
+    1. injects a failed update, after which every file is unchanged;
+    2. collects again: the migrated rows and the later observation are preserved, and new rows are
+       line-based legacy;
+    3. returns to the forward build, which reads every file and re-parses the legacy rows from
+       genuine payloads.
+  - `test_w75_3_mixed_archive_migrate_fail_and_recover_without_loss` covers the forward build's
+    side:
   - a mixed v1/v2/v3 archive;
   - a migrated day with a later observation;
   - a failed write, which keeps the previous file;
