@@ -182,6 +182,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 root, data, now, fail = Path(sys.argv[1]), Path(sys.argv[2]), datetime.fromisoformat(sys.argv[3]), sys.argv[4] == "fail"
+revise = sys.argv[6] if len(sys.argv) > 6 else ""  # local "HH:MM" whose file GSE revised (wind value)
 sys.path.insert(0, str(root / "streamlit_cloud"))
 import httpx
 import collector
@@ -190,6 +191,8 @@ NAME = re.compile(r"_(\d\d)(\d\d)(\d{4})_(\d\d)(\d\d)\.XML$")
 def handler(request):
     dd, mm, yyyy, hh, mi = NAME.search(request.url.path.rsplit("/", 1)[-1]).groups()
     body = act.replace(b"Time='15.11.2026 00:09:00'", f"Time='{dd}.{mm}.{yyyy} {hh}:{mi}:00'".encode(), 1)
+    if revise == f"{hh}:{mi}":
+        body = body.replace(b"VALUE='73.599297'", b"VALUE='70.100000'", 1)
     return httpx.Response(200, content=body, headers={"content-type": "text/xml"})
 client = lambda: httpx.Client(transport=httpx.MockTransport(handler))
 c = collector.Collector(data, client, lookback_hours=1, deep_per_run=0)
@@ -232,12 +235,12 @@ def _rollback_tree(tmp_path):
     return tree
 
 
-def _run(tree, data, now, fail=False):
+def _run(tree, data, now, fail=False, revise=""):
     import json as _json
     import subprocess
     import sys
     out = subprocess.run([sys.executable, "-c", DRIVER, str(tree), str(data), now.isoformat(),
-                          "fail" if fail else "ok", str(ACT_XML)], capture_output=True, text=True, timeout=300)
+                          "fail" if fail else "ok", str(ACT_XML), revise], capture_output=True, text=True, timeout=300)
     assert out.returncode == 0, out.stderr[-2000:]
     return _json.loads(out.stdout.strip().splitlines()[-1])
 
@@ -305,40 +308,102 @@ def test_w75_3_rollback_build_keeps_collecting_without_loss_and_forward_build_re
     assert len(parse_balance_csv((bdir / "2026-11-13.csv").read_text())) == 1
 
 
-def test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_restored_forward(tmp_path):
-    """QA observation (PR #79): if GSE revises a file while the rollback build runs, the revised bytes
-    replace the stored row (a genuine source revision, newer data), stored as line-based legacy. The
-    earlier display row stays in the data branch's git history, and the forward build re-parses the
-    revised payload into a display row again; no label is lost."""
-    import hashlib
-    from balance import parse_balance
-    from collector import Collector
-    from store import balance_record, merge_balance
-    t = datetime(2026, 11, 14, 19, 30, tzinfo=UTC)
-    original = _payload(t)
-    display = balance_record(t, parse_balance(original)[1], t + timedelta(seconds=40), hashlib.sha256(original).hexdigest())
-    revised = original.replace(b"VALUE='73.599297'", b"VALUE='70.100000'", 1)  # GSE revised the wind value
-    assert revised != original
-    # the rollback build's parser produces a legacy row for the revised bytes
-    legacy = replace(display, payload_sha256=hashlib.sha256(revised).hexdigest(), parser_version="gse-balance-03m/2",
-                     import_mw=None, export_mw=None, consumption_gse_mw=None, display_semantics="", ties="",
-                     wind_mw=70.1)
-    merged, changed = merge_balance([display], legacy)
-    assert changed and merged == [legacy] and not merged[0].has_display  # newer source data wins, honestly labelled
-    # forward build: the legacy row is re-parsed from the (revised) genuine payload into a display row
-    data = tmp_path / "data"
-    path = data / "balance/2026/11/2026-11-14.csv"
-    path.parent.mkdir(parents=True)
-    path.write_text(render_balance_csv(merged))
+def _forward_collect(data, now, revise_label=None):
     import httpx
+
+    from collector import Collector
+
     def handler(request):
         import re as _re
         dd, mm, yyyy, hh, mi = _re.search(r"_(\d\d)(\d\d)(\d{4})_(\d\d)(\d\d)\.XML$", request.url.path).groups()
         lt = datetime(int(yyyy), int(mm), int(dd), int(hh), int(mi), tzinfo=UTC) - timedelta(hours=4)
         body = _payload(lt)
-        return httpx.Response(200, content=body.replace(b"VALUE='73.599297'", b"VALUE='70.100000'", 1) if lt == t else body,
-                              headers={"content-type": "text/xml"})
+        if lt == revise_label:
+            body = body.replace(b"VALUE='73.599297'", b"VALUE='70.100000'", 1)
+        return httpx.Response(200, content=body, headers={"content-type": "text/xml"})
     Collector(data, lambda: httpx.Client(transport=httpx.MockTransport(handler)), lookback_hours=1,
-              deep_per_run=0).run(RB_NOW + timedelta(seconds=30))
+              deep_per_run=0).run(now)
+
+
+def test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_restored_forward(tmp_path):
+    """QA observation (PR #79), run with the ACTUAL rollback parser/collector on the changed bytes: if
+    GSE revises a file while the rollback build runs, the revised payload replaces the stored row as an
+    honestly labelled line-based legacy row (newer source data; the earlier display row stays in the
+    data branch's git history). The forward build re-parses the revised genuine payload, while GSE
+    still serves it, into a display row under the NEW digest; stale display values are never restored."""
+    import hashlib
+
+    from balance import parse_balance
+    from store import balance_record
+    t = datetime(2026, 11, 14, 19, 30, tzinfo=UTC)
+    data = tmp_path / "data"
+    path = data / "balance/2026/11/2026-11-14.csv"
+    path.parent.mkdir(parents=True)
+    original = _payload(t)
+    display = balance_record(t, parse_balance(original)[1], t + timedelta(seconds=40), hashlib.sha256(original).hexdigest())
+    path.write_text(render_balance_csv([display]))
+    revised = original.replace(b"VALUE='73.599297'", b"VALUE='70.100000'", 1)
+    tree = _rollback_tree(tmp_path)
+    assert _run(tree, data, RB_NOW, revise="23:30")["balance_errors"] == 0
     row = {r.period_label_utc: r for r in parse_balance_csv(path.read_text())}[t]
-    assert row.has_display and row.payload_sha256 == hashlib.sha256(revised).hexdigest() and row.wind_mw == pytest.approx(70.1)
+    assert row.payload_sha256 == hashlib.sha256(revised).hexdigest() and row.wind_mw == pytest.approx(70.1)
+    assert not row.has_display and row.import_mw is None and row.import_lines_mw is not None  # legacy, line-based
+    _forward_collect(data, RB_NOW + timedelta(seconds=30), revise_label=t)
+    row = {r.period_label_utc: r for r in parse_balance_csv(path.read_text())}[t]
+    assert row.has_display and row.payload_sha256 == hashlib.sha256(revised).hexdigest()
+    assert row.wind_mw == pytest.approx(70.1) and row.wind_mw != display.wind_mw  # revised data, not the stale row
+
+
+def test_w75_3_supported_rollback_app_projection_is_semantically_consistent(tmp_path):
+    """The supported rollback set keeps this revision's presentation path (balance_view, app,
+    system_snapshot, i18n) with store.py; only the parser and collector are reverted. Run that
+    projection over v1/v2/v3 rows, migrated rows, a later observation and rows newly collected by
+    the rollback collector: headline consumption/import/export are GSE-display or unavailable, raw XML
+    consumption and line-based flows stay in their own labelled columns, nothing is mixed."""
+    import hashlib
+    from balance import parse_balance
+    from store import balance_record
+    data = tmp_path / "data"
+    bdir = data / "balance/2026/11"
+    bdir.mkdir(parents=True)
+    d12, d13 = datetime(2026, 11, 12, 10, tzinfo=UTC), datetime(2026, 11, 13, 10, tzinfo=UTC)
+    (bdir / "2026-11-12.csv").write_text(_v2([rec(d12, display=False, imp=40.0, exp=10.0)]))
+    (bdir / "2026-11-13.csv").write_text(_v1([rec(d13, display=False, imp=None, exp=None)]))
+    l1 = datetime(2026, 11, 14, 19, 30, tzinfo=UTC)
+    migrated = balance_record(l1, parse_balance(_payload(l1))[1], l1 + timedelta(seconds=40),
+                              hashlib.sha256(_payload(l1)).hexdigest())
+    later = rec(datetime(2026, 11, 14, 21, 0, tzinfo=UTC))
+    (bdir / "2026-11-14.csv").write_text(render_balance_csv([migrated, later]))
+    assert _run(_rollback_tree(tmp_path), data, RB_NOW)["balance_errors"] == 0
+    rows = [r for p in sorted(bdir.iterdir()) for r in parse_balance_csv(p.read_text())]
+    df = balance_view.frame(rows)
+    out = balance_view.csv_frame(df).set_index("period_label_utc")
+    for r in rows:
+        x = out.loc[pd.Timestamp(r.period_label_utc)]
+        assert x["consumption_xml_mw"] == r.consumption_mw  # raw XML consumption, always as published
+        if r.has_display:
+            assert x["display_semantics"] == DISPLAY_SEMANTICS
+            assert x["consumption_gse_display_mw"] == pytest.approx(r.generation_mw + r.import_mw - r.export_mw)
+            assert (x["import_gse_display_mw"], x["export_gse_display_mw"]) == (r.import_mw, r.export_mw)
+        else:  # legacy (v1/v2 and rollback-collected): no headline values, line flows kept as lines
+            assert x["display_semantics"] == "legacy"
+            assert pd.isna(x["consumption_gse_display_mw"]) and pd.isna(x["import_gse_display_mw"])
+            assert (pd.isna(x["import_lines_mw"]) and r.import_lines_mw is None) or x["import_lines_mw"] == r.import_lines_mw
+        assert x["payload_sha256"] == r.payload_sha256 and x["parser_version"] == r.parser_version
+    v2 = out.loc[pd.Timestamp(d12)]
+    assert (v2["import_lines_mw"], v2["export_lines_mw"]) == (40.0, 10.0)  # gross line flows still available
+    assert pd.Timestamp(later.period_label_utc) in out.index
+    new = [r for r in rows if r.parser_version == "gse-balance-03m/2" and r.period_label_utc.day == 14]
+    assert new and all(not r.has_display for r in new)
+    # forward build: same projection, legacy rows upgraded from genuine payloads, nothing lost
+    _forward_collect(data, RB_NOW + timedelta(seconds=30))
+    after = [r for p in sorted(bdir.iterdir()) for r in parse_balance_csv(p.read_text())]
+    assert {r.period_label_utc for r in after} >= {r.period_label_utc for r in rows}
+    assert all(r.has_display for r in after if r.period_label_utc.day == 14)
+
+
+def test_w75_3_docs_restrict_the_rollback_set():
+    doc = (Path(__file__).resolve().parents[2] / "docs/sources/balance-semantics.md").read_text(encoding="utf-8")
+    assert "Any other modules may be reverted" not in doc
+    for module in ("store.py", "balance_view.py", "app.py", "system_snapshot.py", "i18n.py"):
+        assert module in doc

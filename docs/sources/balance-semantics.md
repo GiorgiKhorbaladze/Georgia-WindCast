@@ -66,22 +66,33 @@ excluded. The site may change; re-check its current asset names from the HTML.
   - `render_balance_csv` always writes v3, and legacy rows keep empty display columns.
 - **Atomic writes:** the collector writes each day file atomically (temporary file plus
   `os.replace`). An interrupted run leaves the previous complete file, never a truncated one.
-- **Rollback rule (concrete, rehearsed):** the supported rollback build keeps **this revision's
-  `store.py`**. Any other modules may be reverted, including the pre-#75 `balance.py` and
-  `collector.py` (`fed7221`).
+- **Rollback rule (concrete, rehearsed):** the supported rollback build may revert **only the
+  parser and collector** (`balance.py`, `collector.py`, for example to the pre-#75 versions at
+  `fed7221`).
+  - These modules **must stay at this revision or later:** `store.py` (reader, writer and adapter)
+    and the semantics-aware presentation path, `balance_view.py`, `app.py`, `system_snapshot.py`
+    and `i18n.py`.
+  - The pre-#75 `app.py` is **not supported**. It would mix raw XML consumption with GSE-display
+    flows and ignore line-based columns (QA reproduction on PR #79).
   - `store.py` carries the compatibility adapter. A record built by the pre-#75 collector
     (`import_mw=b.imports` without display semantics) is stored as a **line-based legacy row**.
     Its values move to `import_lines_mw`/`export_lines_mw` and are never relabelled as GSE display.
     `balance_record` also accepts a pre-#75 `Balance`.
   - `merge_balance` never replaces a row that has GSE-display data with a legacy row parsed from
     the **same bytes**, so a rollback collector's revalidation cannot erase migrated values.
+  - In that rollback build, the retained presentation path shows legacy rows' headline values as
+    unavailable. Raw XML consumption and line-based flows stay in their own labelled CSV columns
+    (`test_w75_3_supported_rollback_app_projection_is_semantically_consistent`).
   - If GSE **revises** a file while the rollback build runs (different bytes), the revised payload
     replaces the stored row. This is a genuine source revision, newer data, stored honestly as
     line-based legacy.
     - The earlier display row stays in the data branch's git history.
     - After the return to the forward build, the collector re-parses the revised genuine payload
       into a display row while GSE still serves it.
-    - No label is lost. Rehearsed by
+    - No label is lost.
+    - Stale display values are never restored under the new digest.
+    - Forward recovery needs the genuine revised payload to still be served.
+    - Rehearsed with the actual rollback parser/collector on the changed bytes by
       `test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_restored_forward`.
   - Reverting `store.py` itself below #75 is **not supported**: older readers reject v3 day files.
 - **Recovery after a failed or partial update:**
