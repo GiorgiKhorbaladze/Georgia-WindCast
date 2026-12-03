@@ -303,3 +303,42 @@ def test_w75_3_rollback_build_keeps_collecting_without_loss_and_forward_build_re
     assert all(after[r.period_label_utc].import_lines_mw == r.import_lines_mw for r in new)
     assert len(parse_balance_csv((bdir / "2026-11-12.csv").read_text())) == 1
     assert len(parse_balance_csv((bdir / "2026-11-13.csv").read_text())) == 1
+
+
+def test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_restored_forward(tmp_path):
+    """QA observation (PR #79): if GSE revises a file while the rollback build runs, the revised bytes
+    replace the stored row (a genuine source revision, newer data), stored as line-based legacy. The
+    earlier display row stays in the data branch's git history, and the forward build re-parses the
+    revised payload into a display row again; no label is lost."""
+    import hashlib
+    from balance import parse_balance
+    from collector import Collector
+    from store import balance_record, merge_balance
+    t = datetime(2026, 11, 14, 19, 30, tzinfo=UTC)
+    original = _payload(t)
+    display = balance_record(t, parse_balance(original)[1], t + timedelta(seconds=40), hashlib.sha256(original).hexdigest())
+    revised = original.replace(b"VALUE='73.599297'", b"VALUE='70.100000'", 1)  # GSE revised the wind value
+    assert revised != original
+    # the rollback build's parser produces a legacy row for the revised bytes
+    legacy = replace(display, payload_sha256=hashlib.sha256(revised).hexdigest(), parser_version="gse-balance-03m/2",
+                     import_mw=None, export_mw=None, consumption_gse_mw=None, display_semantics="", ties="",
+                     wind_mw=70.1)
+    merged, changed = merge_balance([display], legacy)
+    assert changed and merged == [legacy] and not merged[0].has_display  # newer source data wins, honestly labelled
+    # forward build: the legacy row is re-parsed from the (revised) genuine payload into a display row
+    data = tmp_path / "data"
+    path = data / "balance/2026/11/2026-11-14.csv"
+    path.parent.mkdir(parents=True)
+    path.write_text(render_balance_csv(merged))
+    import httpx
+    def handler(request):
+        import re as _re
+        dd, mm, yyyy, hh, mi = _re.search(r"_(\d\d)(\d\d)(\d{4})_(\d\d)(\d\d)\.XML$", request.url.path).groups()
+        lt = datetime(int(yyyy), int(mm), int(dd), int(hh), int(mi), tzinfo=UTC) - timedelta(hours=4)
+        body = _payload(lt)
+        return httpx.Response(200, content=body.replace(b"VALUE='73.599297'", b"VALUE='70.100000'", 1) if lt == t else body,
+                              headers={"content-type": "text/xml"})
+    Collector(data, lambda: httpx.Client(transport=httpx.MockTransport(handler)), lookback_hours=1,
+              deep_per_run=0).run(RB_NOW + timedelta(seconds=30))
+    row = {r.period_label_utc: r for r in parse_balance_csv(path.read_text())}[t]
+    assert row.has_display and row.payload_sha256 == hashlib.sha256(revised).hexdigest() and row.wind_mw == pytest.approx(70.1)

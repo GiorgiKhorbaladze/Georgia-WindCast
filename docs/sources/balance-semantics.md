@@ -75,6 +75,14 @@ excluded. The site may change; re-check its current asset names from the HTML.
     `balance_record` also accepts a pre-#75 `Balance`.
   - `merge_balance` never replaces a row that has GSE-display data with a legacy row parsed from
     the **same bytes**, so a rollback collector's revalidation cannot erase migrated values.
+  - If GSE **revises** a file while the rollback build runs (different bytes), the revised payload
+    replaces the stored row. This is a genuine source revision, newer data, stored honestly as
+    line-based legacy.
+    - The earlier display row stays in the data branch's git history.
+    - After the return to the forward build, the collector re-parses the revised genuine payload
+      into a display row while GSE still serves it.
+    - No label is lost. Rehearsed by
+      `test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_restored_forward`.
   - Reverting `store.py` itself below #75 is **not supported**: older readers reject v3 day files.
 - **Recovery after a failed or partial update:**
   1. Do not rewrite the data branch. Its git history keeps every earlier version of every day
