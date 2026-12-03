@@ -333,7 +333,7 @@ def _load(path: Path) -> dict:
 
 
 BACKFILL_CYCLES = 8  # look back 48 h (8 six-hourly cycles) for complete runs missed by skipped schedules
-MAX_RUNS_PER_CALL = 2  # newest missing run plus at most one backfilled run per source and call
+MAX_HISTORICAL_PER_CALL = 1  # at most one run older than the newest complete run per source and call
 
 
 def _complete(source: str, run: datetime, http: Http, steps: tuple[int, ...]) -> bool:
@@ -345,31 +345,38 @@ def _complete(source: str, run: datetime, http: Http, steps: tuple[int, ...]) ->
         return False
 
 
-def missing_runs(source: str, http: Http, now: datetime, stored: set[str], steps: tuple[int, ...] = STEPS) -> list[datetime]:
-    """Complete, not yet stored runs, newest first. Before the first stored run only the newest
-    complete run counts (no historical download); afterwards every complete cycle within
-    BACKFILL_CYCLES that a skipped schedule missed is recovered."""
+def missing_runs(source: str, http: Http, now: datetime, stored: set[str],
+                 steps: tuple[int, ...] = STEPS) -> tuple[datetime | None, list[datetime]]:
+    """(newest complete run, complete runs not yet stored, newest first).
+
+    The newest complete run is the newest cycle that is stored or fully published, so it is known
+    independently of which runs are missing; anything older than it is historical. Before the first
+    stored run only the newest complete run counts (no historical download); afterwards every
+    complete cycle within BACKFILL_CYCLES that a skipped schedule missed is a candidate."""
     base = now.replace(minute=0, second=0, microsecond=0)
     base -= timedelta(hours=base.hour % 6)
     oldest = min((datetime.fromisoformat(r) for r in stored), default=None)
-    out = []
+    newest, out = None, []
     for k in range(BACKFILL_CYCLES):
         run = base - timedelta(hours=6 * k)
         if oldest is not None and run < oldest:
             break
         if run.isoformat() in stored:
+            newest = newest or run
             continue
         if _complete(source, run, http, steps):
+            newest = newest or run
             out.append(run)
             if oldest is None:
                 break  # nothing stored yet: only the newest complete run
-    return out
+    return newest, out
 
 
 def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int, ...] = STEPS,
             clock: Callable[[], datetime] | None = None) -> dict:
-    """Store the newest fully published run of ``source`` once, plus at most one older complete run
-    that a skipped schedule missed (newest first, MAX_RUNS_PER_CALL in total); nothing if all are stored.
+    """Store the newest fully published run of ``source`` once if it is missing, plus at most
+    MAX_HISTORICAL_PER_CALL older complete runs that a skipped schedule missed; nothing if all are
+    stored. A run is marked ``backfilled`` exactly when it is older than the newest complete run.
 
     ``retrieved`` (the as-of availability time) is taken from ``clock`` AFTER the last byte of each
     run was downloaded and validated, not at the job start, so a backfilled run is available only
@@ -379,7 +386,10 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
     manifest_path = root / "manifest.json"
     manifest = _load(manifest_path)
     stored = {r["run"] for r in manifest.get("runs", [])}
-    todo = missing_runs(source, http, now, stored, steps)[:MAX_RUNS_PER_CALL]
+    newest, missing = missing_runs(source, http, now, stored, steps)
+    current = [r for r in missing if r == newest]  # the newest complete run, if not yet stored
+    historical = [r for r in missing if newest is not None and r < newest][:MAX_HISTORICAL_PER_CALL]
+    todo = current + historical
     if not todo:
         return {"source": source, "result": "unchanged" if stored else "no_complete_run"}
     done = []
@@ -401,14 +411,15 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
                      evidence=f"runs/{ev_name}", evidence_sha256=hashlib.sha256(evidence).hexdigest(),
                      steps=list(steps), cells=res.cells, messages=len(res.messages), flags=res.flags,
                      values=int(len(res.frame)), bytes=http.bytes, requests=http.requests,
-                     backfilled=bool(done))
+                     backfilled=run < newest)  # historical: older than the newest complete run
         runs = [r for r in _load(manifest_path).get("runs", []) if r["run"] != entry["run"]] + [entry]
         manifest_path.write_text(json.dumps({"source": source, "runs": sorted(runs, key=lambda r: r["run"])},
                                             indent=1) + "\n")  # written per run: a later failure keeps it
         done.append(entry)
     first = done[0]
     return {"source": source, "result": "stored", "run": first["run"], "values": first["values"],
-            "flags": len(first["flags"]), "backfilled": [e["run"] for e in done[1:]],
+            "flags": len(first["flags"]), "newest_complete": newest.isoformat(),
+            "backfilled": [e["run"] for e in done if e["backfilled"]],
             "bytes": http.bytes, "requests": http.requests}
 
 
