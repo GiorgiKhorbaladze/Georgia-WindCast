@@ -1,0 +1,65 @@
+name: Keep the Streamlit app awake
+
+# Streamlit Community Cloud puts a free app to sleep after about 12 hours without a visit, and the
+# next visitor sees a "Zzzz" page until someone presses its wake button (owner report, 03.12.2026).
+# This job opens the app in a real browser at most every THROTTLE_HOURS and presses that button if
+# needed (streamlit_cloud/tools/wake_app.cjs). Trigger: after each GSE collection (started externally
+# about every 15 minutes; GitHub's own cron skips most runs), throttled with the time of this
+# workflow's last successful run, plus a cron fallback. Reads nothing private and writes nothing.
+# Pause: repository variable KEEP_AWAKE_PAUSED=true.
+on:
+  workflow_run:
+    workflows: ["Collect GSE wind data"]
+    types: [completed]
+  schedule:
+    - cron: "41 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read  # to read this workflow's previous runs for the throttle
+
+concurrency:
+  group: keep-app-awake
+  cancel-in-progress: false
+
+jobs:
+  wake:
+    if: github.event_name == 'workflow_dispatch' || vars.KEEP_AWAKE_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Throttle (at most one visit every THROTTLE_HOURS)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          THROTTLE_HOURS: "3"
+        run: |
+          last=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/keep-app-awake.yml/runs?status=success&per_page=1" \
+            | python3 -c "import json,sys; r=json.load(sys.stdin)['workflow_runs']; print(r[0]['run_started_at'] if r else '')" || true)
+          if [ "$EVENT" != "workflow_dispatch" ] && [ -n "$last" ]; then
+            age=$(( ( $(date -u +%s) - $(date -u -d "$last" +%s) ) / 3600 ))
+            if [ "$age" -lt "$THROTTLE_HOURS" ]; then echo "last visit ${age} h ago: nothing to do"; echo "SKIP=1" >> "$GITHUB_ENV"; fi
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: env.SKIP != '1'
+        with:
+          persist-credentials: false
+          sparse-checkout: streamlit_cloud/tools
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: env.SKIP != '1'
+        with:
+          node-version: 22.23.5
+      - name: Install Playwright (same version as the browser regression job)
+        if: env.SKIP != '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.65.1
+          npx playwright install --with-deps chromium
+      - name: Visit the app (press the wake button if it sleeps)
+        if: env.SKIP != '1'
+        env:
+          NODE_PATH: ${{ runner.temp }}/pw/node_modules
+        run: node streamlit_cloud/tools/wake_app.cjs

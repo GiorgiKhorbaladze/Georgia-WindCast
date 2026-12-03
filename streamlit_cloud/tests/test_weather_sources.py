@@ -310,3 +310,76 @@ def test_sources_workflow_commits_partial_results_then_fails_on_alert():
 def test_scheduled_collection_is_off_until_the_owner_enables_it():
     wf = (Path(__file__).resolve().parents[2] / ".github/workflows/weather-sources.yml").read_text(encoding="utf-8")
     assert "if: github.event_name == 'workflow_dispatch' || vars.WEATHER_SOURCES_ENABLED == 'true'" in wf
+
+
+class MultiRunS3(FakeS3):
+    """The same fake files published for several runs (each run complete)."""
+
+    def __init__(self, steps, runs):
+        super().__init__(steps)
+        base = dict(self.files)
+        self.files = {}
+        for run in runs:
+            for url, body in base.items():
+                self.files[url.replace(RUN.strftime("%Y%m%d/%Hz"), run.strftime("%Y%m%d/%Hz"))
+                                .replace(RUN.strftime("%Y%m%d%H%M%S"), run.strftime("%Y%m%d%H%M%S"))] = body
+
+
+def test_skipped_schedule_runs_are_backfilled_newest_first_with_real_retrieval_times(tmp_path):
+    steps = (0, 3, 6)
+    older, mid, new = RUN - timedelta(hours=12), RUN - timedelta(hours=6), RUN
+    s3 = MultiRunS3(steps, [older])
+    t0 = older + timedelta(hours=8)
+    assert ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), t0, steps, clock=lambda: t0)["result"] == "stored"
+    # the schedule skipped the next cycle; by the next run two newer runs are complete
+    s3 = MultiRunS3(steps, [older, mid, new])
+    clock = iter([new + timedelta(hours=8, minutes=1), new + timedelta(hours=8, minutes=2)])
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), new + timedelta(hours=8), steps,
+                     clock=lambda: next(clock))
+    assert res["run"] == new.isoformat() and res["backfilled"] == [mid.isoformat()]
+    runs = {r.run_utc: r.retrieved_utc for r in ws.available_runs(tmp_path, "ecmwf")}
+    assert set(runs) == {older, mid, new}
+    # the backfilled run is available only from its real retrieval time: no look-ahead for as-of use
+    assert runs[mid] == new + timedelta(hours=8, minutes=2) and runs[mid] > runs[new]
+    entry = {e["run"]: e for e in json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"]}
+    assert entry[mid.isoformat()]["backfilled"] is True and entry[new.isoformat()]["backfilled"] is False
+    n = s3.requests
+    again = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), new + timedelta(hours=8), steps)
+    assert again["result"] == "unchanged" and s3.requests - n <= 2
+
+
+def test_backfill_is_bounded_and_never_reaches_before_the_first_stored_run(tmp_path):
+    steps = (0, 3, 6)
+    runs = [RUN - timedelta(hours=6 * k) for k in range(6)]
+    s3 = MultiRunS3(steps, runs)
+    first = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), RUN + timedelta(hours=8), steps)
+    assert first["backfilled"] == [] and len(ws.available_runs(tmp_path, "ecmwf")) == 1  # nothing historical
+    oldest = RUN
+    s3 = MultiRunS3(steps, runs + [RUN + timedelta(hours=6 * k) for k in range(1, 5)])
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), RUN + timedelta(hours=32), steps)
+    assert len([res["run"], *res["backfilled"]]) == ws.MAX_RUNS_PER_CALL
+    assert all(r.run_utc >= oldest for r in ws.available_runs(tmp_path, "ecmwf"))
+
+
+def test_sources_job_also_follows_the_collector_and_is_throttled():
+    wf = (Path(__file__).resolve().parents[2] / ".github/workflows/weather-sources.yml").read_text(encoding="utf-8")
+    assert 'workflows: ["Collect GSE wind data"]' in wf and 'cron: "35 * * * *"' in wf
+    assert 'THROTTLE_MINUTES: "55"' in wf and "health.json" in wf
+    # the throttle runs before any install or provider request; every later step honours it
+    assert wf.index("Throttle") < wf.index("Install pinned dependencies") < wf.index("Reserve the Visual Crossing")
+    after = wf[wf.index("Throttle"):]
+    for step in ("Install pinned dependencies", "Reserve the Visual Crossing", "Collect new runs", "Commit and push"):
+        block = after[after.index(step):after.index(step) + 120]
+        assert "if: env.SKIP != '1'" in block, step
+    assert "if: github.event_name == 'workflow_dispatch' || vars.WEATHER_SOURCES_ENABLED == 'true'" in wf
+
+
+def test_keep_awake_job_is_throttled_read_only_and_pausable():
+    root = Path(__file__).resolve().parents[2]
+    wf = (root / ".github/workflows/keep-app-awake.yml").read_text(encoding="utf-8")
+    assert 'workflows: ["Collect GSE wind data"]' in wf and "schedule:" in wf
+    assert 'THROTTLE_HOURS: "3"' in wf and "vars.KEEP_AWAKE_PAUSED != 'true'" in wf
+    assert "contents: write" not in wf and "secrets." not in wf and "push" not in wf
+    assert "playwright@1.65.1" in wf and wf.index("Throttle") < wf.index("actions/checkout")
+    script = (root / "streamlit_cloud/tools/wake_app.cjs").read_text(encoding="utf-8")
+    assert "get this app back up" in script and "process.exit(ready ? 0 : 1)" in script
