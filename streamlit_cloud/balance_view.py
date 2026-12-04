@@ -28,14 +28,20 @@ LEGACY = "legacy"
 FRESH_WITHIN = timedelta(seconds=600)  # same rule as the wind reading (data.FRESH_WITHIN)
 
 
-def merge_live(durable, live):
+def merge_live(durable, live, start=None, end=None):
     """Archive rows plus live rows for labels the archive does not hold yet, by EXACT source label.
 
     The archive is authoritative: for a label it holds, its row is used, except a legacy archive row
     is superseded by a live row parsed from the genuine payload under the current semantics. No
-    interpolation, no fill. Rows labelled in the future are not taken from live data."""
-    by_label = {r.period_label_utc: (r, "archive") for r in durable}
-    for r in live:
+    interpolation, no fill. Both sources are bounded to the same interval start <= label <= end
+    (QA W75-1): the live cache keeps two days, so without it a 24 h view would include older rows,
+    and labels after ``end`` (the page's "now") are never taken from either source."""
+    def inside(r):
+        t = r.period_label_utc
+        return (start is None or t >= start) and (end is None or t <= end)
+
+    by_label = {r.period_label_utc: (r, "archive") for r in durable if inside(r)}
+    for r in (x for x in live if inside(x)):
         held = by_label.get(r.period_label_utc)
         if held is None or (not held[0].has_display and r.has_display):
             by_label[r.period_label_utc] = (r, "live")

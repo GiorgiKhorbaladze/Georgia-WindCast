@@ -351,7 +351,7 @@ def balance_frame(rows):
 def balance_rows(reader, data, start, now):
     """Archive rows merged with the shared live rows by exact source label (archive authoritative)."""
     live = [] if os.environ.get('WINDCAST_DISABLE_LIVE') == '1' else (data or {}).get('balance', [])
-    return balance_view.merge_live(reader.balance(start, now, now), live)
+    return balance_view.merge_live(reader.balance(start, now, now), live, start, now)
 
 
 def source_period_note(lang, df, now, failed=False):
@@ -433,7 +433,8 @@ def balance_page(lang, data, reader, now):
         ui.note(tr('bal_legacy', lang, n=int((~current).sum()), total=len(df)))
 
     energy = df[['hydro', 'thermal', 'wind', 'solar', 'generation']].sum() * an.PERIOD_HOURS
-    energy['consumption'] = df.loc[current, 'consumption'].sum() * an.PERIOD_HOURS  # GSE-display periods only
+    # GSE-display periods only; with none, the total is unavailable (NaN), never a measured-looking 0 (W75-2)
+    energy['consumption'] = df.loc[current, 'consumption'].sum(min_count=1) * an.PERIOD_HOURS
     st.subheader(tr('bal_mix', lang))
     c1, c2 = st.columns([1, 1])
     with c1:
@@ -443,15 +444,18 @@ def balance_page(lang, data, reader, now):
                                sort=False, textinfo='percent', textfont=dict(color='#0b1220', size=13)))
         ui.chart(ui.style(fig, 300).update_layout(hovermode='closest'))
     with c2:
-        imp = max(float(df['imp'].sum()) * an.PERIOD_HOURS, 0.0)
-        exp = max(float(df['exp'].sum()) * an.PERIOD_HOURS, 0.0)
+        imp_sum, exp_sum = df['imp'].sum(min_count=1), df['exp'].sum(min_count=1)
+        imp = np.nan if pd.isna(imp_sum) else max(float(imp_sum) * an.PERIOD_HOURS, 0.0)
+        exp = np.nan if pd.isna(exp_sum) else max(float(exp_sum) * an.PERIOD_HOURS, 0.0)
         expected = len(an.grid(max(start, df.index.min()), df.index.max()))
         cov = f"{tr('s_complete', lang)}: {pct(len(df) / expected) if expected else '-'} · {len(df)}/{expected}"
         ccov = f"{tr('s_complete', lang)}: {pct(int(current.sum()) / expected) if expected else '-'} · {int(current.sum())}/{expected}"
         ui.cards([
-            ui.card(tr('consumption', lang), ui.fmt(energy['consumption'], 0), 'MWh', ccov),
+            ui.card(tr('consumption', lang), ui.fmt(energy['consumption'], 0) if pd.notna(energy['consumption']) else '-',
+                    'MWh', ccov),
             ui.card(tr('generation', lang), ui.fmt(energy['generation'], 0), 'MWh', cov),
-            ui.card(tr('src_import', lang), ui.fmt(imp, 0), 'MWh', f"{tr('src_export', lang)}: {ui.fmt(exp, 0)} MWh · {ccov}"),
+            ui.card(tr('src_import', lang), ui.fmt(imp, 0) if pd.notna(imp) else '-', 'MWh',
+                    f"{tr('src_export', lang)}: {ui.fmt(exp, 0) if pd.notna(exp) else '-'} MWh · {ccov}"),
         ])
     renewable_section(lang, df[current])
 

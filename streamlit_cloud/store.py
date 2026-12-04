@@ -152,6 +152,18 @@ class BalanceRecord:
     export_lines_mw: float | None = None
     ties: str = ""  # raw tie rows (balance.encode_ties); "" when not stored
 
+    def __post_init__(self) -> None:
+        """Compatibility adapter (QA W75-3): a writer from before #75 (pre-v3 collector) passes its
+        line-based gross flows as import_mw/export_mw without display semantics. Such values are
+        line-based, never GSE-display: they are moved to import_lines_mw/export_lines_mw."""
+        if not self.display_semantics and (self.import_mw is not None or self.export_mw is not None):
+            if self.import_lines_mw is None and self.export_lines_mw is None:
+                object.__setattr__(self, "import_lines_mw", self.import_mw)
+                object.__setattr__(self, "export_lines_mw", self.export_mw)
+            object.__setattr__(self, "import_mw", None)
+            object.__setattr__(self, "export_mw", None)
+            object.__setattr__(self, "consumption_gse_mw", None)
+
     @property
     def has_display(self) -> bool:
         return bool(self.display_semantics) and self.import_mw is not None and self.export_mw is not None
@@ -217,12 +229,22 @@ def render_balance_csv(records: list[BalanceRecord]) -> str:
 
 
 def balance_record(label: datetime, b, retrieved: datetime, digest: str) -> BalanceRecord:
-    """One stored row from a parsed balance.Balance (same payload, same label as the wind record)."""
-    from balance import BALANCE_PARSER_VERSION, DISPLAY_SEMANTICS
+    """One stored row from a parsed balance.Balance (same payload, same label as the wind record).
+
+    Accepts a pre-#75 Balance too (no GSE-display fields): it is stored as a legacy, line-based row
+    under that parser's version, so a rollback build that keeps this store.py stays writable."""
+    import balance as _balance
+
+    version = getattr(_balance, "BALANCE_PARSER_VERSION", "")
+    display = getattr(_balance, "DISPLAY_SEMANTICS", None)
+    if display is None or not hasattr(b, "import_gse"):
+        return BalanceRecord(label, b.period_label_local, b.hydro, b.thermal, b.wind, b.solar, b.generation,
+                             b.consumption, b.quality, retrieved, digest, version,
+                             import_lines_mw=getattr(b, "imports", None), export_lines_mw=getattr(b, "exports", None))
     return BalanceRecord(label, b.period_label_local, b.hydro, b.thermal, b.wind, b.solar, b.generation,
-                         b.consumption, b.quality, retrieved, digest, BALANCE_PARSER_VERSION,
+                         b.consumption, b.quality, retrieved, digest, version,
                          import_mw=b.import_gse, export_mw=b.export_gse, consumption_gse_mw=b.consumption_gse,
-                         display_semantics=DISPLAY_SEMANTICS, import_lines_mw=b.imports, export_lines_mw=b.exports,
+                         display_semantics=display, import_lines_mw=b.imports, export_lines_mw=b.exports,
                          ties=b.ties)
 
 
@@ -232,7 +254,12 @@ def merge_balance(existing: list[BalanceRecord], new: BalanceRecord) -> tuple[li
     a legacy row is only ever replaced from a genuinely re-fetched payload, never recomputed."""
     by_label = {r.period_label_utc: r for r in existing}
     old = by_label.get(new.period_label_utc)
-    if old is not None and old.payload_sha256 == new.payload_sha256 and old.parser_version == new.parser_version:
+    same_bytes = old is not None and old.payload_sha256 == new.payload_sha256
+    if same_bytes and old.parser_version == new.parser_version and old.has_display == new.has_display:
         return existing, False
+    # (a legacy row written by a rollback collector under the current parser version is upgraded
+    # when the forward collector re-parses the same bytes with display semantics)
+    if old is not None and old.payload_sha256 == new.payload_sha256 and old.has_display and not new.has_display:
+        return existing, False  # same bytes parsed by an older parser (rollback build): never drop display data
     by_label[new.period_label_utc] = new
     return sorted(by_label.values(), key=lambda r: r.period_label_utc), True

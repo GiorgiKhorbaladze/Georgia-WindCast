@@ -56,6 +56,75 @@ screenshots came from **different source periods** (19:57 vs 20:12), not from cl
 evidence of a GSE settlement rule, of physical national coverage, or of why those lines are
 excluded. The site may change; re-check its current asset names from the HTML.
 
+## Recovery and rollback of the balance CSV archive (QA W75-3)
+
+- **Versions:** the data branch can hold balance day files in **v1, v2 and v3** layouts side by
+  side.
+  - v1 and v2 rows are legacy, with line-based flows only.
+  - v3 rows carry raw, GSE-display and line-based columns.
+  - `store.parse_balance_csv` reads all three versions.
+  - `render_balance_csv` always writes v3, and legacy rows keep empty display columns.
+- **Atomic writes:** the collector writes each day file atomically (temporary file plus
+  `os.replace`). An interrupted run leaves the previous complete file, never a truncated one.
+- **Rollback rule (concrete, rehearsed):** the supported rollback build reverts only `collector.py`, for example to the pre-#75 version at `fed7221`.
+  - Everything else stays at this revision or later: the parser `balance.py`, `store.py` (reader,
+    writer and adapter), and the semantics-aware presentation path `balance_view.py`, `app.py`,
+    `system_snapshot.py`, `i18n.py`, `data.py` and `interchange.py`.
+  - Reverting the parser or the presentation path is **not supported**:
+    - `balance_view.py` needs `DISPLAY_SEMANTICS`, `decode_ties` and `line_net` from the current
+      `balance.py`;
+    - the pre-#75 `app.py` mixes raw XML consumption with GSE-display flows and ignores line columns
+      (QA reproductions on PR #79).
+  - The old collector builds records as `import_mw=b.imports` without display semantics. The
+    `store.py` adapter stores them as **line-based legacy rows**: the values move to
+    `import_lines_mw`/`export_lines_mw` and are never relabelled as GSE display.
+  - `merge_balance` never replaces a GSE-display row with a legacy row parsed from the same bytes.
+  - When the forward collector re-parses those bytes with display semantics, it upgrades the legacy
+    row.
+  - In that rollback build, the retained presentation path shows legacy rows' headline values as
+    unavailable. Raw XML consumption and line-based flows stay in their own labelled CSV columns
+    (`test_w75_3_supported_rollback_app_projection_is_semantically_consistent`).
+  - If GSE **revises** a file while the rollback build runs (different bytes), the revised payload
+    replaces the stored row. This is a genuine source revision, newer data, stored honestly as
+    line-based legacy.
+    - The earlier display row stays in the data branch's git history.
+    - After the return to the forward build, the collector re-parses the revised genuine payload
+      into a display row while GSE still serves it.
+    - No label is lost.
+    - Stale display values are never restored under the new digest.
+    - Forward recovery needs the genuine revised payload to still be served.
+    - Rehearsed with the actual rollback build (pre-#75 collector, current parser) on the changed
+      bytes by
+      `test_w75_3_revised_payload_during_rollback_is_a_source_revision_and_is_restored_forward`.
+  - Reverting `store.py` itself below #75 is **not supported**: older readers reject v3 day files.
+- **Recovery after a failed or partial update:**
+  1. Do not rewrite the data branch. Its git history keeps every earlier version of every day
+     file.
+  2. Leave existing day files as they are. Mixed v1/v2/v3 days are valid input.
+  3. Run the collector again. It merges new observations by exact label (`merge_balance`). It
+     re-fetches legacy rows only from genuine payloads and never relabels line-based flows as
+     display values.
+  4. Only if a day file is unreadable, restore that one file from the previous data-branch commit.
+     Then let the collector re-add later observations from GSE while they are still served
+     (about 10-14 days).
+- **Rehearsal:**
+  - `tests/test_w75.py::test_w75_3_rollback_build_keeps_collecting_without_loss_and_forward_build_recovers`
+    runs the **actual rollback build** in a fresh subprocess: this revision with only `collector.py`
+    replaced by the exact pre-#75 version, vendored in `tests/fixtures/rollback_pre75` and
+    hash-checked. Using recorded GSE
+    payloads, it:
+    1. injects a failed update, after which every file is unchanged;
+    2. collects again: the migrated rows and the later observation are preserved, and new rows are
+       line-based legacy;
+    3. returns to the forward build, which reads every file and re-parses the legacy rows from
+       genuine payloads.
+  - `test_w75_3_mixed_archive_migrate_fail_and_recover_without_loss` covers the forward build's
+    side:
+  - a mixed v1/v2/v3 archive;
+  - a migrated day with a later observation;
+  - a failed write, which keeps the previous file;
+  - continued collection without loss.
+
 ## Historical findings (20.11.2026, kept for the record)
 
 Evidence base: the `data` branch (5,547 stored wind/balance periods, 08.11-20.11.2026) and 84
