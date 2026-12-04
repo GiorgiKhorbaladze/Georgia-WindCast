@@ -1,33 +1,33 @@
 {
- "checked_at": "2026-12-04T01:16:00+00:00",
+ "checked_at": "2026-12-04T02:16:16+00:00",
  "stale_after_h": 18,
  "sources": {
   "gfs": {
-   "last_attempt": "2026-12-04T01:16:00+00:00",
+   "last_attempt": "2026-12-04T02:16:16+00:00",
    "last_result": "unchanged",
    "consecutive_failures": 0,
-   "last_success": "2026-12-04T01:16:00+00:00",
+   "last_success": "2026-12-04T02:16:16+00:00",
    "newest_run": "2026-12-03T18:00:00+00:00",
-   "newest_run_age_h": 7.3,
+   "newest_run_age_h": 8.3,
    "stale": false
   },
   "ecmwf": {
-   "last_attempt": "2026-12-04T01:16:00+00:00",
-   "last_result": "failed",
-   "consecutive_failures": 3,
-   "last_success": "2026-12-03T22:16:26+00:00",
-   "newest_run": "2026-12-03T12:00:00+00:00",
-   "newest_run_age_h": 13.3,
+   "last_attempt": "2026-12-04T02:16:16+00:00",
+   "last_result": "stored",
+   "consecutive_failures": 0,
+   "last_success": "2026-12-04T02:16:16+00:00",
+   "newest_run": "2026-12-03T18:00:00+00:00",
+   "newest_run_age_h": 8.3,
    "stale": false,
    "last_error": "SourceError: gave up after retries: https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/20261203/18z/ifs/0p25/oper/20261203180000-27h-oper-fc.grib2"
   },
   "visualcrossing": {
-   "last_attempt": "2026-12-04T01:16:00+00:00",
+   "last_attempt": "2026-12-04T02:16:16+00:00",
    "last_result": "not_reserved",
    "consecutive_failures": 0,
-   "last_success": "2026-12-04T01:16:00+00:00",
+   "last_success": "2026-12-04T02:16:16+00:00",
    "newest_run": "2026-12-03T22:00:00+00:00",
-   "newest_run_age_h": 3.3,
+   "newest_run_age_h": 4.3,
    "stale": false
   }
  },
