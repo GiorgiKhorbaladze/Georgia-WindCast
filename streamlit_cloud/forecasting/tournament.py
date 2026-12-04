@@ -65,9 +65,63 @@ def design(y: pd.Series, horizon: int, weather: WeatherFn | None = None) -> pd.D
 WeatherFn = Callable[[pd.DatetimeIndex, pd.DatetimeIndex], pd.DataFrame]
 
 
+RAW_VARIABLES = ("wind_speed_10m", "wind_speed_80m", "wind_speed_100m", "wind_speed_120m",
+                 "temperature_2m", "pressure_msl", "precipitation", "relative_humidity_2m")
+# Hub-height wind by preference: ICON stores 80/120 m, GFS and ECMWF 100 m, Visual Crossing 10 m only.
+HUB_VARIABLES = ("wind_speed_120m", "wind_speed_100m", "wind_speed_80m")
+TARGET_POINTS = ("kartli_ruisi", "zemo")  # the farm cells (Kartli and Ruisi share one ICON cell)
+WX_PRIMARY = "wx_hub_mean"  # a weather row is "known" when this predictor exists for its target hour
+INTERPOLATE_MAX_STEP_H = 3  # time interpolation only between stored steps of ONE run at most 3 h apart
+_NO_INTERPOLATION = ("wind_direction", "precipitation", "rain")  # angles and per-step amounts
+
+
+def _uv(speed: pd.Series, direction: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """Meteorological convention: direction is where the wind comes FROM."""
+    rad = np.deg2rad(direction)
+    return -speed * np.sin(rad), -speed * np.cos(rad)
+
+
+def run_table(long: pd.DataFrame, max_step_h: int = INTERPOLATE_MAX_STEP_H) -> pd.DataFrame:
+    """One stored run as a wide hourly table (index valid_utc, columns (point, variable)).
+
+    Wind components u/v are added wherever speed and direction exist. Sources stored at 3-hourly
+    steps (GFS, ECMWF) are interpolated linearly IN TIME between two stored steps of the SAME run,
+    and only where those steps are at most ``max_step_h`` apart. Nothing is taken from another run,
+    from observations or from later data; angles and per-step amounts are never interpolated
+    (u/v carry the direction), so they stay NaN between steps."""
+    w = long.pivot_table(index="valid_utc", columns=["point", "variable"], values="value")
+    w.index = pd.DatetimeIndex(w.index)
+    w = w.sort_index()
+    for point in {c[0] for c in w.columns}:
+        for speed in ("wind_speed_10m", *HUB_VARIABLES):
+            direction = speed.replace("speed", "direction")
+            if (point, speed) in w.columns and (point, direction) in w.columns:
+                w[(point, speed.replace("wind_speed", "u"))], w[(point, speed.replace("wind_speed", "v"))] = \
+                    _uv(w[(point, speed)], w[(point, direction)])
+    if len(w.index) < 2 or (np.diff(w.index.asi8) == 3_600_000_000_000).all():
+        return w
+    stored = w.index
+    full = pd.date_range(stored[0], stored[-1], freq="h")
+    out = w.reindex(full)
+    # Gap length of the bracketing stored steps for every hour (only gaps <= max_step_h are bridged).
+    pos = np.searchsorted(stored.asi8, full.asi8, side="right")
+    prev_t = stored.asi8[np.clip(pos - 1, 0, len(stored) - 1)]
+    next_t = stored.asi8[np.clip(pos, 0, len(stored) - 1)]
+    bridge = (next_t - prev_t) <= max_step_h * 3_600_000_000_000
+    cols = [c for c in out.columns if not any(c[1].startswith(x) for x in _NO_INTERPOLATION)]
+    filled = out[cols].interpolate(method="time", limit_area="inside")
+    gap = ~full.isin(stored) & ~bridge
+    filled.loc[gap] = np.nan
+    out[cols] = filled
+    return out
+
+
 def weather_features(runs: list, load: Callable, regions: tuple[str, ...]) -> WeatherFn:
     """As-of weather predictors: for issue t, the newest run with run <= t and retrieved <= t,
-    read at the target hour. Derived: west-minus-east sea-level pressure, west precipitation."""
+    read at the target hour. Raw columns ``point:variable`` plus derived, physically motivated
+    predictors (``wx_``): hub-height speed and u/v per point, the farm-cell mean hub speed
+    (``wx_hub_mean``), its 3-hour change within the same run (``wx_dhub3_mean``, a forecast ramp
+    signal) and, with the west, the west-minus-east sea-level pressure difference."""
     from forecasting.features import POINTS, asof
 
     cache: dict = {}
@@ -77,9 +131,15 @@ def weather_features(runs: list, load: Callable, regions: tuple[str, ...]) -> We
 
     def wide(run):
         if run not in cache:
-            long = load(run.run_utc)
-            cache[run] = long.pivot_table(index="valid_utc", columns=["point", "variable"], values="value")
+            cache[run] = run_table(load(run.run_utc))
         return cache[run]
+
+    def hub(rec, point):
+        for var in HUB_VARIABLES:
+            v = rec.get((point, var), np.nan)
+            if np.isfinite(v):
+                return v, var.replace("wind_speed", "")
+        return np.nan, None
 
     def fn(issues: pd.DatetimeIndex, targets: pd.DatetimeIndex) -> pd.DataFrame:
         rows = []
@@ -90,15 +150,30 @@ def weather_features(runs: list, load: Callable, regions: tuple[str, ...]) -> We
                 w = wide(run)
                 if v in w.index:
                     rec = w.loc[v]
+                    before = w.loc[v - pd.Timedelta(hours=3)] if v - pd.Timedelta(hours=3) in w.index else None
                     for p in pts:
-                        for var in ("wind_speed_10m", "wind_speed_80m", "wind_speed_100m", "wind_speed_120m",
-                                    "temperature_2m", "pressure_msl",
-                                    "precipitation", "relative_humidity_2m"):
+                        for var in RAW_VARIABLES:
                             row[f"{p.id}:{var}"] = rec.get((p.id, var), np.nan)
+                        speed, suffix = hub(rec, p.id)
+                        row[f"wx_hub:{p.id}"] = speed
+                        if suffix:
+                            row[f"wx_u:{p.id}"] = rec.get((p.id, f"u{suffix}"), np.nan)
+                            row[f"wx_v:{p.id}"] = rec.get((p.id, f"v{suffix}"), np.nan)
+                    farm = [hub(rec, i)[0] for i in TARGET_POINTS if any(p.id == i for p in pts)]
+                    if farm and np.isfinite(farm).any():
+                        row[WX_PRIMARY] = float(np.nanmean(farm))
+                        if before is not None:
+                            prior = [hub(before, i)[0] for i in TARGET_POINTS if any(p.id == i for p in pts)]
+                            if np.isfinite(prior).any():
+                                row["wx_dhub3_mean"] = row[WX_PRIMARY] - float(np.nanmean(prior))
                     if "west" in regions:
-                        row["dp_west_east"] = np.nanmean([rec.get((i, "pressure_msl"), np.nan) for i in west]) - \
-                            np.nanmean([rec.get((i, "pressure_msl"), np.nan) for i in east])
-                        row["precip_west"] = np.nansum([rec.get((i, "precipitation"), np.nan) for i in west])
+                        wp = [rec.get((i, "pressure_msl"), np.nan) for i in west]
+                        ep = [rec.get((i, "pressure_msl"), np.nan) for i in east]
+                        if np.isfinite(wp).any() and np.isfinite(ep).any():
+                            row["dp_west_east"] = float(np.nanmean(wp) - np.nanmean(ep))
+                        pw = [rec.get((i, "precipitation"), np.nan) for i in west]
+                        if np.isfinite(pw).any():
+                            row["precip_west"] = float(np.nansum(pw))
             rows.append(row)
         return pd.DataFrame(rows, index=issues)
 
@@ -125,6 +200,9 @@ def folds(X: pd.DataFrame, min_train_days: int = MIN_TRAIN_DAYS) -> list[Fold]:
 
 BASE_FEATURES = {f"lag{lag}" for lag in LAGS} | {"mean6", "diff1", "hour_sin", "hour_cos"}
 WEATHER_MIN_TRAIN_COVERAGE = 0.8  # a weather column is used only if known for >= 80 % of training rows
+# Weather variants train on the weather-eligible window (rows whose as-of run existed) and need at
+# least this many distinct target days there; the 80 % column rule then applies INSIDE that window.
+WEATHER_MIN_TRAIN_DAYS = 7
 MIN_MODEL_COVERAGE = 0.5  # a model enters the common cohort only with predictions for >= 50 % of cases
 
 
@@ -138,7 +216,7 @@ def run(obs: pd.Series, specs: list[ModelSpec] | None = None, weather: pd.DataFr
     notes: dict[str, list[str]] = {}
     available = [s for s in specs if status[s.model_id] == "available"]
     preds = []
-    weather_used: dict[int, list[str]] = {}
+    weather_used: dict[int, dict[str, int]] = {}  # horizon -> column -> number of folds that used it
     for h in horizons:
         X = design(y, h, weather)
         feats = [c for c in X.columns if c not in ("y", "target_start")]
@@ -151,7 +229,11 @@ def run(obs: pd.Series, specs: list[ModelSpec] | None = None, weather: pd.DataFr
             # or with statistics of later rows); columns without coverage are dropped for this fold.
             fold_feats = [c for c in feats if c in BASE_FEATURES
                           or train[c].notna().mean() >= WEATHER_MIN_TRAIN_COVERAGE]
-            weather_used.setdefault(h, sorted(c for c in fold_feats if c not in BASE_FEATURES))
+            # Every fold counts (the first fold alone would always report no weather: QA audit 04.12.2026).
+            used_h = weather_used.setdefault(h, {})
+            for c in fold_feats:
+                if c not in BASE_FEATURES:
+                    used_h[c] = used_h.get(c, 0) + 1
             for spec in available:
                 try:
                     p = np.asarray(spec.fit_predict(train, test, fold_feats, h, y), dtype=float)
@@ -172,6 +254,100 @@ def run(obs: pd.Series, specs: list[ModelSpec] | None = None, weather: pd.DataFr
     scores, excluded = score(df, models=[s.model_id for s in available], with_excluded=True)
     return {"status": status, "notes": notes, "excluded": excluded, "weather_features": weather_used,
             "predictions": df, "scores": scores}
+
+
+def run_weather(obs: pd.Series, weather: WeatherFn, base: pd.DataFrame, specs: list[ModelSpec] | None = None,
+                horizons: tuple[int, ...] = HORIZONS, log: Callable[[str], None] = lambda m: None,
+                require: tuple[str, ...] = ()) -> dict:
+    """Weather ablation on the weather-eligible window (forecast-accuracy audit, 04.12.2026).
+
+    Why: the archive's GSE history starts 30.10.2026 and as-of weather runs start weeks later, so
+    with an expanding training window the 80 % rule over ALL training rows could not pass before
+    weather history was >= 80 % of the GSE history (about February 2027): every weather column was
+    dropped in every fold. Here, per fold:
+
+    * training rows = rows whose as-of weather exists (``WX_PRIMARY`` known) and whose target ended
+      before the test day; at least ``WEATHER_MIN_TRAIN_DAYS`` distinct target days, else skipped;
+    * a weather column is used only if known for >= 80 % of THOSE rows (threshold unchanged);
+    * the scored cohort is the test issues that had as-of weather; every model is scored on exactly
+      these cases: the GSE-only models from ``base`` (trained on the full history, identical to the
+      gse_only variant), ``<id>@wxwin`` (GSE-only features on the weather window: isolates the
+      effect of the shorter, more recent window) and ``<id>+wx`` (GSE + weather on the window).
+    ``require``: further predictors a row must have to belong to the window (the spatial ablation
+    requires the west-east pressure difference, so it is not silently the local variant on runs
+    that lack the western points). Never filled with zeros or with later statistics; a row
+    without weather is not scored here."""
+    from forecasting.mlmodels import WEATHER_SPECS
+
+    specs = specs if specs is not None else WEATHER_SPECS()
+    y = hourly(obs)
+    status = {s.model_id: s.status() for s in specs}
+    notes: dict[str, list[str]] = {}
+    available = [s for s in specs if status[s.model_id] == "available"]
+    preds, cohort = [], []
+    used: dict[int, dict[str, int]] = {}
+    folds_info: dict[int, dict] = {}
+    for h in horizons:
+        X = design(y, h, weather)
+        info = folds_info.setdefault(h, {"folds": 0, "folds_with_weather": 0, "skipped": {}, "train_days": []})
+        need = [WX_PRIMARY, *require]
+        if any(c not in X.columns for c in need):
+            info["skipped"]["no as-of weather at any target hour"] = len(folds(X))
+            continue
+        known = X[need].notna().all(axis=1)
+        feats = [c for c in X.columns if c not in ("y", "target_start")]
+        base_feats = [c for c in feats if c in BASE_FEATURES]
+        for fold in folds(X):
+            info["folds"] += 1
+            train = fold.train.dropna(subset=["y", "lag1"])
+            test = fold.test.dropna(subset=["y", "lag1"])
+            tw, te = train[known.reindex(train.index).to_numpy()], test[known.reindex(test.index).to_numpy()]
+            days = len(set(pd.DatetimeIndex(tw["target_start"]).tz_convert(TZ).date))
+            reason = ("no test issue with as-of weather" if te.empty else
+                      f"< {WEATHER_MIN_TRAIN_DAYS} weather training days" if days < WEATHER_MIN_TRAIN_DAYS else
+                      "< 48 weather training rows" if len(tw) < 48 else None)
+            if reason:
+                info["skipped"][reason] = info["skipped"].get(reason, 0) + 1
+                continue
+            info["folds_with_weather"] += 1
+            info["train_days"].append(days)
+            fold_feats = [c for c in feats if c in BASE_FEATURES or tw[c].notna().mean() >= WEATHER_MIN_TRAIN_COVERAGE]
+            used_h = used.setdefault(h, {})
+            for c in fold_feats:
+                if c not in BASE_FEATURES:
+                    used_h[c] = used_h.get(c, 0) + 1
+            cohort.extend((h, issue) for issue in te.index)
+            for spec in available:
+                runs_ = [("+wx", fold_feats)] + ([("@wxwin", base_feats)] if not spec.needs_weather else [])
+                for suffix, fs in runs_:
+                    mid = spec.model_id + suffix
+                    try:
+                        p = np.asarray(spec.fit_predict(tw, te, fs, h, y), dtype=float)
+                    except InsufficientData as exc:
+                        notes.setdefault(mid, []).append(f"h={h} {fold.day}: skipped, {exc}")
+                        continue
+                    except Exception as exc:
+                        status[spec.model_id] = f"error: {type(exc).__name__}"
+                        log(f"{mid} h={h} {fold.day}: {exc}")
+                        continue
+                    bad = ~np.isfinite(p)
+                    if bad.any():
+                        notes.setdefault(mid, []).append(f"h={h} {fold.day}: {int(bad.sum())} non-finite predictions dropped")
+                    for issue, ts, actual, pred, b in zip(te.index, te["target_start"], te["y"], p, bad, strict=True):
+                        if not b:
+                            preds.append((mid, h, fold.day, issue, ts, float(actual), float(pred)))
+    cols = ["model_id", "horizon_h", "day", "issue", "target_start", "actual", "pred"]
+    wx = pd.DataFrame(preds, columns=cols)
+    keys = pd.DataFrame(cohort, columns=["horizon_h", "issue"])
+    b = base.merge(keys, on=["horizon_h", "issue"], how="inner")[cols] if len(keys) and len(base) else base.iloc[0:0]
+    df = pd.concat([b, wx], ignore_index=True)
+    models = sorted(set(b["model_id"])) + sorted(set(wx["model_id"]))
+    scores, excluded = score(df, models=models, with_excluded=True)
+    for info in folds_info.values():
+        td = info.pop("train_days")
+        info["weather_train_days"] = [min(td), max(td)] if td else None
+    return {"status": status, "notes": notes, "excluded": excluded, "weather_features": used,
+            "weather_folds": folds_info, "predictions": df, "scores": scores}
 
 
 def score(df: pd.DataFrame, reference: str = "persistence", seed: int = 57, models: list[str] | None = None,

@@ -174,3 +174,75 @@ def load_run(out: Path, run: datetime) -> pd.DataFrame:
     if hashlib.sha256(body).hexdigest() != entry["sha256"]:
         raise WeatherSchemaError("stored weather payload altered")
     return parse(body)[0]
+
+
+# ---- ICON runs stored by the GSE collector (data branch, weather/forecast_runs.json) -------------
+# The collector has stored every ICON run at the three farm sites since 16.11.2026, with its real
+# retrieval time; the multi-point request above starts 21.11.2026. Both come from the same model
+# (icon_global via Open-Meteo), so for runs the multi-point archive lacks, the collector copy is an
+# equally as-of source of the farm-cell hub winds (no pressure/temperature: those columns simply
+# stay missing for those runs). Site order in the collector request (backend/app/sites.py):
+# ruisi (42.0556, 43.9859), zemo-wind, kartli-gori (42.0224, 44.0479). Kartli-gori has exactly the
+# coordinates of the point "kartli_ruisi"; ruisi resolves to the same ICON cell and is not used twice.
+COLLECTOR_SITE_POINTS = (None, "zemo", "kartli_ruisi")
+COLLECTOR_VARIABLES = {"wind_speed_10m": "m/s", "wind_direction_10m": "°", "wind_speed_80m": "m/s",
+                       "wind_direction_80m": "°", "wind_speed_120m": "m/s", "wind_direction_120m": "°"}
+
+
+def collector_runs(data_dir: Path) -> list[dict]:
+    return _load(data_dir / "weather" / "forecast_runs.json").get("runs", [])
+
+
+def parse_collector(body: bytes) -> pd.DataFrame:
+    data = json.loads(body)
+    if not isinstance(data, list) or len(data) != len(COLLECTOR_SITE_POINTS):
+        raise WeatherSchemaError("collector payload: expected 3 locations")
+    rows = []
+    for point, loc in zip(COLLECTOR_SITE_POINTS, data, strict=True):
+        if point is None:
+            continue
+        units, hourly = loc.get("hourly_units") or {}, loc.get("hourly") or {}
+        times = hourly.get("time")
+        if units.get("time") != "unixtime" or not times or any(b - a != 3600 for a, b in zip(times, times[1:])):
+            raise WeatherSchemaError(f"collector {point}: time axis is not hourly unixtime")
+        valid = pd.to_datetime(times, unit="s", utc=True)
+        for var, unit in COLLECTOR_VARIABLES.items():
+            values = hourly.get(var)
+            if units.get(var) != unit or not isinstance(values, list) or len(values) != len(times):
+                raise WeatherSchemaError(f"collector {point}.{var}: unit or length mismatch")
+            lo, hi = RANGES[unit]
+            for t, v in zip(valid, values, strict=True):
+                if v is None:
+                    continue
+                if isinstance(v, bool) or not isinstance(v, int | float) or not lo <= v <= hi:
+                    raise WeatherSchemaError(f"collector {point}.{var}: value {v!r} outside {lo}..{hi}")
+                rows.append((point, t, var, float(v)))
+    return pd.DataFrame(rows, columns=["point", "valid_utc", "variable", "value"])
+
+
+def load_collector_run(data_dir: Path, run: datetime) -> pd.DataFrame:
+    entry = next(r for r in collector_runs(data_dir) if r["run"] == run.isoformat())
+    body = (data_dir / "weather" / "payloads" / f"{entry['sha256']}.json").read_bytes()
+    if hashlib.sha256(body).hexdigest() != entry["sha256"]:
+        raise WeatherSchemaError("stored collector payload altered")
+    return parse_collector(body)
+
+
+def icon_source(out: Path, data_dir: Path | None) -> tuple[list[Run], Callable[[datetime], pd.DataFrame], dict]:
+    """ICON runs from the multi-point archive, extended by collector runs it lacks.
+
+    For a run present in both, the multi-point copy (more variables) is used with ITS retrieval
+    time. Returns (runs, loader, provenance counts)."""
+    points = {r.run_utc: r for r in available_runs(out)}
+    extra: dict[datetime, Run] = {}
+    if data_dir is not None and (data_dir / "weather" / "payloads").exists():
+        for e in collector_runs(data_dir):
+            t = datetime.fromisoformat(e["run"])
+            if t not in points and (data_dir / "weather" / "payloads" / f"{e['sha256']}.json").exists():
+                extra[t] = Run(t, datetime.fromisoformat(e["retrieved"]))
+
+    def load(run_utc: datetime) -> pd.DataFrame:
+        return load_run(out, run_utc) if run_utc in points else load_collector_run(data_dir, run_utc)
+
+    runs = sorted([*points.values(), *extra.values()], key=lambda r: r.run_utc)
+    return runs, load, {"multi_point_runs": len(points), "collector_runs": len(extra)}

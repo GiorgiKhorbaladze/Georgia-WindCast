@@ -233,7 +233,7 @@ def test_page_section_shows_status_accuracy_and_no_forecast_values(lang):
                       any("OpenSTEF" in str(m) for m in t[tr("fc_col_model", lang)]))
     assert {"MAE, MW", "RMSE, MW", "Bias, MW"} <= set(comparison.columns)
     assert any(str(m).startswith("OpenSTEF") for m in comparison[tr("fc_col_model", lang)])
-    assert "lightgbm" in set(comparison[tr("fc_col_model", lang)])  # existing model on the same cases
+    assert "LightGBM" in set(comparison[tr("fc_col_model", lang)])  # existing model on the same cases (named since 04.12.2026)
     band = next(t for t in tables if tr("os_coverage", lang) in t.columns)
     assert set(band[tr("os_band_ok", lang)]) == {tr("os_no", lang)}  # no interval validated on real data
 

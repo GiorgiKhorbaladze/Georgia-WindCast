@@ -20,6 +20,7 @@ SEED = 57
 class ModelSpec:
     model_id: str
     library: str | None  # import name, None = numpy only
+    needs_weather = False  # True: only meaningful with as-of weather predictors (weather variants)
 
     def status(self) -> str:
         return "available" if self.library is None or importlib.util.find_spec(self.library) else "unavailable"
@@ -188,6 +189,53 @@ class Gru(ModelSpec):
         out[:] = np.nan
         out[kte] = p
         return _clip(out, train)
+
+
+class PowerCurve(ModelSpec):
+    """Empirical fleet power curve: isotonic (monotone non-decreasing) regression of hourly MW on the
+    as-of forecast hub-height wind speed of the farm cells (``wx_hub_mean``), fitted on the most
+    recent ``RECENT_DAYS`` of weather-eligible training rows only. One predictor, no tuning: a
+    physically motivated reference that cannot over-fit a few days the way 30+ columns can.
+    Recent rows only, because fleet output changed while Ruisi was in its test phase (capacity
+    registry, entry "ruisi"); this is a modelling choice, documented, not a capacity correction."""
+
+    RECENT_DAYS = 21
+    needs_weather = True
+
+    def __init__(self):
+        super().__init__("power_curve", None)
+
+    def fit_predict(self, train, test, feats, horizon, y):
+        from forecasting.tournament import WX_PRIMARY
+
+        if WX_PRIMARY not in feats:
+            raise InsufficientData("power curve needs the as-of hub-height wind predictor")
+        start = train["target_start"].max() - pd.Timedelta(days=self.RECENT_DAYS)
+        tr = train[(train["target_start"] > start) & train[WX_PRIMARY].notna()]
+        if len(tr) < 48:
+            raise InsufficientData("fewer than 48 recent rows with as-of wind")
+        knots, values = isotonic(tr[WX_PRIMARY].to_numpy(float), tr["y"].to_numpy(float))
+        return _clip(np.interp(test[WX_PRIMARY].to_numpy(float), knots, values), train)
+
+
+def isotonic(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Pool-adjacent-violators fit; returns block centres and block means (flat beyond the ends)."""
+    order = np.argsort(x, kind="mergesort")
+    blocks: list[list[float]] = []  # [sum, count, x_first, x_last]
+    for xi, yi in zip(x[order], y[order], strict=True):
+        blocks.append([yi, 1.0, xi, xi])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1]:
+            s_, n_, _, last = blocks.pop()
+            blocks[-1][0] += s_
+            blocks[-1][1] += n_
+            blocks[-1][3] = last
+    knots = np.array([(b[2] + b[3]) / 2 for b in blocks])
+    return knots, np.array([b[0] / b[1] for b in blocks])
+
+
+def WEATHER_SPECS() -> list[ModelSpec]:  # noqa: N802 - mirrors registry()
+    """Models that can use weather predictors (persistence, SARIMA and the GRU are univariate)."""
+    return [RidgeLags(), Xgb(), Lgbm(), CatBoost(), PowerCurve()]
 
 
 def registry() -> list[ModelSpec]:
