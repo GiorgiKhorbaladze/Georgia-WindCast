@@ -81,9 +81,9 @@ def test_forecast_stores_only_values_from_the_run_onwards(migrated_db):
     assert heights == {10, 80, 120, 180}
     # one forecast request for all three sites, bracketed by two run-time checks
     assert fake.paths == [
-        "/data/dwd_icon/static/meta.json",
+        "/data/dwd_icon_global_native/static/meta.json",
         "/v1/forecast",
-        "/data/dwd_icon/static/meta.json",
+        "/data/dwd_icon_global_native/static/meta.json",
     ]
 
 
@@ -113,7 +113,7 @@ def test_same_run_is_not_refetched(migrated_db):
     fake.paths.clear()
     report = run(j.tick_forecast)
     assert report.skipped == "run_already_stored"
-    assert fake.paths == ["/data/dwd_icon/static/meta.json"]
+    assert fake.paths == ["/data/dwd_icon_global_native/static/meta.json"]
 
 
 def test_run_change_during_fetch_discards_data(migrated_db):
