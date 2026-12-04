@@ -4,7 +4,8 @@ name: Challenger tournament (experimental forecasts)
 # XGBoost, LightGBM, CatBoost, GRU) on the same independent day folds, GSE-only and with the as-of
 # weather ablations once weather runs exist, then the Day-Ahead backtest/evaluation (day-ahead/1).
 # Reads the `data` branch and the forecast-data branch; writes only `forecast-data/evaluation/`
-# (tournament*, dayahead*). No external request, no publication
+# (tournament*, dayahead*: past-hour backtest evaluations, in the PUBLIC forecast-data branch).
+# No external request, no website publication
 # (streamlit_cloud/mwmodel.py PUBLISH_FORECAST stays False).
 on:
   schedule:

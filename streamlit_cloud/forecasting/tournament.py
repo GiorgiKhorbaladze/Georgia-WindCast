@@ -85,8 +85,9 @@ def run_table(long: pd.DataFrame, max_step_h: int = INTERPOLATE_MAX_STEP_H) -> p
     """One stored run as a wide hourly table (index valid_utc, columns (point, variable)).
 
     Wind components u/v are added wherever speed and direction exist. Sources stored at 3-hourly
-    steps (GFS, ECMWF) are interpolated linearly IN TIME between two stored steps of the SAME run,
-    and only where those steps are at most ``max_step_h`` apart. Nothing is taken from another run,
+    steps (GFS, ECMWF) are interpolated linearly IN TIME between two finite values of the SAME run
+    and the SAME (point, variable), only where those two values are at most ``max_step_h`` apart
+    (QA W81-2: never judged from other columns' timestamps); never extrapolated. Nothing is taken from another run,
     from observations or from later data; angles and per-step amounts are never interpolated
     (u/v carry the direction), so they stay NaN between steps."""
     w = long.pivot_table(index="valid_utc", columns=["point", "variable"], values="value")
@@ -100,19 +101,28 @@ def run_table(long: pd.DataFrame, max_step_h: int = INTERPOLATE_MAX_STEP_H) -> p
                     _uv(w[(point, speed)], w[(point, direction)])
     if len(w.index) < 2 or (np.diff(w.index.asi8) == 3_600_000_000_000).all():
         return w
-    stored = w.index
-    full = pd.date_range(stored[0], stored[-1], freq="h")
+    full = pd.date_range(w.index[0], w.index[-1], freq="h")
     out = w.reindex(full)
-    # Gap length of the bracketing stored steps for every hour (only gaps <= max_step_h are bridged).
-    pos = np.searchsorted(stored.asi8, full.asi8, side="right")
-    prev_t = stored.asi8[np.clip(pos - 1, 0, len(stored) - 1)]
-    next_t = stored.asi8[np.clip(pos, 0, len(stored) - 1)]
-    bridge = (next_t - prev_t) <= max_step_h * 3_600_000_000_000
-    cols = [c for c in out.columns if not any(c[1].startswith(x) for x in _NO_INTERPOLATION)]
-    filled = out[cols].interpolate(method="time", limit_area="inside")
-    gap = ~full.isin(stored) & ~bridge
-    filled.loc[gap] = np.nan
-    out[cols] = filled
+    limit = max_step_h * 3_600_000_000_000
+    t = full.asi8.astype(float)
+    for c in out.columns:
+        if any(c[1].startswith(x) for x in _NO_INTERPOLATION):
+            continue
+        v = out[c].to_numpy(dtype=float)
+        ok = np.isfinite(v)
+        if ok.sum() < 2:
+            continue
+        # QA W81-2: brackets and gap length per (point, variable) from ITS OWN finite values, so a
+        # column missing a stored step is never bridged across more than max_step_h hours.
+        ft, fv = t[ok], v[ok]
+        pos = np.searchsorted(ft, t, side="right")
+        inside = ~ok & (pos > 0) & (pos < len(ft))
+        lo, hi = np.clip(pos - 1, 0, len(ft) - 1), np.clip(pos, 0, len(ft) - 1)
+        fill = inside & ((ft[hi] - ft[lo]) <= limit)
+        if fill.any():
+            frac = (t[fill] - ft[lo[fill]]) / (ft[hi[fill]] - ft[lo[fill]])
+            v[fill] = fv[lo[fill]] + frac * (fv[hi[fill]] - fv[lo[fill]])
+            out[c] = v
     return out
 
 

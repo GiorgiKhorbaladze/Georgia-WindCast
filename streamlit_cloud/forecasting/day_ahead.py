@@ -19,6 +19,17 @@ A live issue that runs after the reference time keeps its REAL issue time and is
 ``late`` (after 30 minutes) or, once the delivery day has begun, not issued (``expired``). It is
 never backdated. Evidence status: ``insufficient_evidence`` / ``experimental`` /
 ``validated_for_research``; there is no operational status (no approved acceptance standard).
+
+Limits stated explicitly (QA W81, 04.12.2026):
+* A backtest is a LATEST-ARCHIVE HINDCAST. GSE values are masked by their interval label (only
+  hours ended at or before the cutoff), but the archive keeps no per-value first-retrieval or
+  revision history here, so it is NOT verified that each GSE value was already available at the
+  simulated issue (late backfill or a revision is possible). Weather inputs ARE as-of (run and
+  retrieval time both checked). Live issues use the data actually held at issue time.
+* Storage is not private: the forecast-data branch of this repository is public. Backtest
+  evaluation files (past hours) are written there by the daily tournament job, and if the owner
+  enables DAY_AHEAD_ENABLED the live ledger appends next-day hourly MW there in plain text.
+  PUBLISH_FORECAST only controls the website.
 """
 
 from __future__ import annotations
@@ -54,6 +65,7 @@ LIVE_MIN_DAYS = 28  # live evidence for "validated_for_research" (same as the pu
 ENERGY_PCT_MIN_MWH = 240.0  # % daily energy error only when actual >= 240 MWh (10 MW mean)
 LOW_MW, HIGH_MW = 10.0, 150.0  # regime thresholds on the ACTUAL hourly mean (MW), fixed in advance
 RAMP_MW = 50.0  # actual change over 3 h that defines a ramp hour
+ELIGIBLE_MIN_VALID_HOURS = 20  # an observed delivery day for the evidence count: >= 20 of 24 valid GSE hours
 RELEVANT_MEAN_MW = 10.0  # chart days: actual daily mean >= 10 MW (a near-zero day is not "best")
 MAX_WEATHER_RUN_AGE_H = 24  # a weather forecast is issued only from a run at most 24 h old at the cutoff
 LEDGER = Path("day_ahead") / "live"
@@ -339,12 +351,24 @@ def _ramp_mask(g: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 def metrics(H: pd.DataFrame, models: list[str], reference: str = "persistence", seed: int = 57,
             min_days: int = MIN_DAYS) -> dict:
-    """Common cohort: delivery days on which EVERY listed model issued, valid hours only."""
+    """Common cohort (QA W81-1): delivery days on which EVERY listed model issued AND that were
+    actually observed: at least ELIGIBLE_MIN_VALID_HOURS complete GSE hours. Only these eligible
+    observed days count as independent days for the evidence thresholds; issued days that are
+    still pending or wholly/partly unobserved are reported in ``day_counts`` and never advance
+    the 14- or 28-day thresholds. Scores use the valid hours of the eligible days."""
     sub = H[H["model_id"].isin(models)]
-    days = set.intersection(*[set(sub.loc[sub.model_id == m, "target_date"]) for m in models]) if models else set()
+    issued = set.intersection(*[set(sub.loc[sub.model_id == m, "target_date"]) for m in models]) if models else set()
+    hrs = sub[sub["target_date"].isin(issued)].drop_duplicates(["target_date", "hour_local"])
+    valid = hrs.groupby("target_date")["actual_mw"].apply(lambda s: int(s.notna().sum())) if len(hrs) else pd.Series(dtype=int)
+    days = {d for d, n in valid.items() if n >= ELIGIBLE_MIN_VALID_HOURS}
+    counts = {"issued": len(issued), "eligible_observed": len(days), "complete_24h": int((valid == HOURS).sum()),
+              "partial_below_threshold": int(((valid > 0) & (valid < ELIGIBLE_MIN_VALID_HOURS)).sum()),
+              "partial_eligible": int(((valid >= ELIGIBLE_MIN_VALID_HOURS) & (valid < HOURS)).sum()),
+              "zero_valid_or_pending": int((valid == 0).sum()), "min_valid_hours": ELIGIBLE_MIN_VALID_HOURS}
     sub = sub[sub["target_date"].isin(days) & sub["actual_mw"].notna()]
     if sub.empty:
-        return {"models": models, "days": 0, "hours": 0, "scores": [], "evidence": "insufficient_evidence"}
+        return {"models": models, "days": 0, "day_counts": counts, "hours": 0, "scores": [],
+                "evidence": "insufficient_evidence"}
     D = daily_frame(H[H["model_id"].isin(models) & H["target_date"].isin(days)])
     rng = np.random.default_rng(seed)
     scores = []
@@ -380,7 +404,7 @@ def metrics(H: pd.DataFrame, models: list[str], reference: str = "persistence", 
             row["skill_90ci"] = T._day_bootstrap(np.abs(e), ref_abs, g["target_date"].to_numpy(), rng)
         scores.append(row)
     scores.sort(key=lambda r: r["mae"])
-    return {"models": models, "days": len(days), "hours": int(len(sub) // max(len(models), 1)),
+    return {"models": models, "days": len(days), "day_counts": counts, "hours": int(len(sub) // max(len(models), 1)),
             "scores": scores, "evidence": "experimental" if len(days) >= min_days else "insufficient_evidence"}
 
 

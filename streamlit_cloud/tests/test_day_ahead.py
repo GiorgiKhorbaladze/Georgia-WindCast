@@ -347,7 +347,8 @@ def test_day_ahead_workflow_is_disabled_by_default_and_unpublished():
     wf = (ROOT / ".github/workflows/forecast-day-ahead.yml").read_text(encoding="utf-8")
     assert "vars.DAY_AHEAD_ENABLED == 'true'" in wf and "pull_request" not in wf
     assert "day-ahead-issue" in wf and "group: forecast-data" in wf
-    assert "OPENSTEF_ENABLED" not in wf and "PUBLISH_FORECAST" not in wf
+    assert "OPENSTEF_ENABLED" not in wf and "PUBLISH_FORECAST=" not in wf and "PUBLISH_FORECAST =" not in wf
+    assert "forecast-data branch of this repository is PUBLIC" in wf  # QA W81: storage disclosed
     tour = (ROOT / ".github/workflows/forecast-tournament.yml").read_text(encoding="utf-8")
     assert "forecasting.run day-ahead " in tour and "-- gse weather" in tour
     import mwmodel
@@ -365,3 +366,64 @@ def test_forecast_page_shows_day_ahead_metrics_only():
     t = fp.day_ahead_table(rep)
     assert t["cohort"] == "with_weather_days" and t["days"] == 9 and "hours" not in t["rows"][0]
     assert fp.day_ahead_table({"kinds": {}}) is None
+
+
+# ------------------------------------------------------------------ QA W81 (04.12.2026) regressions
+def test_w81_1_unobserved_days_never_advance_the_evidence_thresholds():
+    days = [date(2026, 11, 1) + timedelta(days=k) for k in range(28)]
+    idx = pd.date_range(da.delivery_hours(days[0])[0], da.delivery_hours(days[-1])[-1], freq="h")
+    y = pd.Series(np.nan, index=idx)
+    for d in days[:2]:
+        y[da.delivery_hours(d)] = 100.0  # only the first two delivery days observed
+    recs = []
+    for d in days:
+        recs.append(fake_record("persistence", d, [110.0] * 24))
+        recs.append(fake_record("good", d, [99.0, 101.0] * 12))
+    m = da.metrics(da.hourly_frame(recs, y), ["persistence", "good"])
+    assert m["days"] == 2 and m["day_counts"]["issued"] == 28 and m["day_counts"]["zero_valid_or_pending"] == 26
+    assert m["evidence"] == "insufficient_evidence" and da.evidence_status("live", m) == "insufficient_evidence"
+    # partial days: below the threshold they do not count; at >= 20 valid hours they do
+    y[da.delivery_hours(days[2])[:10]] = 100.0
+    y[da.delivery_hours(days[3])[:20]] = 100.0
+    m = da.metrics(da.hourly_frame(recs, y), ["persistence", "good"])
+    assert m["days"] == 3 and m["day_counts"]["partial_below_threshold"] == 1 and m["day_counts"]["partial_eligible"] == 1
+    assert m["scores"][0]["hours"] == 2 * 24 + 20  # valid hours of eligible days only
+    # fully observed positive case
+    y[:] = 100.0
+    m = da.metrics(da.hourly_frame(recs, y), ["persistence", "good"])
+    assert m["days"] == 28 and m["day_counts"]["complete_24h"] == 28 and da.evidence_status("live", m) == "validated_for_research"
+
+
+def test_w81_2_gap_is_judged_per_column_not_from_other_columns():
+    v3 = pd.DatetimeIndex([T0 + timedelta(hours=h) for h in (0, 3, 6)])
+    long = pd.concat([long_table(v3, [10.0, 11.0, 12.0], var="temperature_2m"),
+                      long_table(pd.DatetimeIndex([T0, T0 + timedelta(hours=6)]), [0.0, 12.0])])
+    w = tournament.run_table(long)
+    wind_ = w[("kartli_ruisi", "wind_speed_100m")]
+    assert wind_.loc[T0 + timedelta(hours=1):T0 + timedelta(hours=5)].isna().all()  # 6 h own gap: never bridged
+    assert w[("kartli_ruisi", "temperature_2m")][T0 + timedelta(hours=1)] == pytest.approx(10 + 1 / 3)
+    # another point's complete 3-hourly steps do not make a 6-hour gap look short
+    long2 = pd.concat([long_table(v3, [1.0, 2.0, 3.0], point="zemo"),
+                       long_table(pd.DatetimeIndex([T0, T0 + timedelta(hours=6)]), [0.0, 12.0])])
+    w2 = tournament.run_table(long2)
+    assert w2[("kartli_ruisi", "wind_speed_100m")].loc[T0 + timedelta(hours=1):T0 + timedelta(hours=5)].isna().all()
+    assert w2[("zemo", "wind_speed_100m")][T0 + timedelta(hours=4)] == pytest.approx(2 + 1 / 3)
+    assert w2.index[-1] == T0 + timedelta(hours=6)  # no extrapolation
+
+
+def test_w81_3_isotonic_is_invariant_to_tie_order():
+    k1, v1 = mlmodels.isotonic(np.array([5.0, 5.0]), np.array([0.0, 10.0]))
+    k2, v2 = mlmodels.isotonic(np.array([5.0, 5.0]), np.array([10.0, 0.0]))
+    assert np.interp(5.0, k1, v1) == np.interp(5.0, k2, v2) == pytest.approx(5.0)
+    rng = np.random.default_rng(0)
+    x = np.round(rng.uniform(0, 15, 300), 0)  # provider rounding: many ties
+    y = mw_of(x) + rng.normal(0, 5, 300)
+    ref = mlmodels.isotonic(x, y)
+    for _ in range(5):
+        p = rng.permutation(300)
+        k, v = mlmodels.isotonic(x[p], y[p])
+        assert np.allclose(k, ref[0]) and np.allclose(v, ref[1])
+    assert np.all(np.diff(ref[0]) > 0) and np.all(np.diff(ref[1]) >= 0)
+    k, v = mlmodels.isotonic(np.array([1.0, 2.0, 2.0, 2.0]), np.array([0.0, 3.0, 6.0, 9.0]))
+    assert v[-1] == pytest.approx(6.0)  # weighted mean at the tied x
+    assert np.interp(-5, k, v) == 0.0 and np.interp(50, k, v) == pytest.approx(6.0)  # flat beyond the ends

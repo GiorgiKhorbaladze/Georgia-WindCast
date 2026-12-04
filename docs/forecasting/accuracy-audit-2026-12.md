@@ -30,12 +30,12 @@ are **backtests**. They are not live accuracy.
 | 1 | **ICON collection stopped on 30.11.2026** | `data/weather/status.json`: `forecast: failed: client_error` on every run since 30.11 17:30. Open-Meteo answers `/data/dwd_icon/static/meta.json` with **307** to `/data/dwd_icon_global_native/...`, and the fetch never follows redirects | P1: about 4 days of as-of ICON history lost for ever | `backend/app/ingestion/openmeteo.py`, `forecasting/weather_points.py` | New path. **Separate PR #80**, so the fix is not held up by this review | `test_icon_meta_moved_path_regression` |
 | 2 | **Weather never used** | Each fold applies the 80 % rule to *all* training rows. Training starts 30.10 and weather starts 16-21.11, so coverage per fold was 0-37 % at 24 h. 80 % would be reached only around February 2027. On `main`, the same snapshot gives `weather_features = {24: []}` and ridge 58.16 MW, identical to GSE-only | P1 | `tournament.py` | `run_weather`: train on the **weather-eligible window** (rows whose as-of run existed, ≥ 7 distinct target days). The 80 % column rule is kept unchanged *inside* that window. Score on the issues that had weather | `test_weather_window_uses_weather_where_80pct_over_all_rows_never_could` |
 | 3 | Weather report always empty | `weather_used.setdefault(h, …)` recorded only the **first** fold, which never has weather | P2 (misleading evidence) | `tournament.py` | Count every fold per column | same test, legacy path |
-| 4 | GFS/ECMWF could not pass any coverage rule | 3-hourly steps, exact-hour lookup: at most 33 % coverage | P2 | `tournament.py` | `run_table`: linear interpolation **in time, inside one run**, only between steps ≤ 3 h apart. Never applied to angles or per-step amounts, which use u/v instead | `test_three_hourly_steps_are_interpolated_inside_one_run_only` |
+| 4 | GFS/ECMWF could not pass any coverage rule | 3-hourly steps, exact-hour lookup: at most 33 % coverage | P2 | `tournament.py` | `run_table`: linear interpolation **in time, inside one run**, only between two finite values of the same (point, variable) ≤ 3 h apart (QA W81-2). Never applied to angles or per-step amounts, which use u/v instead | `test_three_hourly_steps_are_interpolated_inside_one_run_only`, `test_w81_2_gap_is_judged_per_column_not_from_other_columns` |
 | 5 | 24 h GSE-only models regress to the mean | 24 h common cases (533, 24 days, tournament 04.12): prediction std 28-35 MW against actual 71.5 MW. Bias **+37 MW below 10 MW** actual, **−138 MW above 150 MW** actual. Corr(MW, last hour) at 24 h lead = 0.18, but corr(MW, as-of forecast wind) = **0.83** | P1 (the physical cause of poor 24 h skill) | model inputs | Weather predictors (items 2 and 4), physically motivated derived predictors (`wx_hub_mean`, u/v, 3 h change) and an empirical power curve | §4 |
 | 6 | 19.11.2026 "best day" | Actual daily mean 2.49 MW. A near-zero day looks good on absolute error while the models are biased high at low output (item 5) | P3 (selection) | presentation | Day selection criterion fixed in advance and limited to days with a mean ≥ 10 MW (§5) | `test_day_selection_criterion_excludes_near_zero_days` |
 | 7 | No real Day-Ahead | The 24 h rolling horizon is one hour 24 h ahead, not a next-day schedule. OpenSTEF has 1 live issue (30.11), and the baseline live ledger covers horizons up to 6 h only | P2 | new `day_ahead.py` | Contract `day-ahead/1` (§5) | `tests/test_day_ahead.py` |
 | 8 | Training window and non-stationarity | Ruisi ramp-up means old rows under-represent current output. Every weather model is still biased low at high output (−17 to −34 MW at 24 h) | P2 (open) | data | Recent-window power curve (21 days). Documented. A verified capacity registry is still needed | open issue |
-| 9 | Leakage | Not found. Folds train on targets ended before the test day. Weather uses run ≤ issue and retrieved ≤ issue. The historical-forecast and ERA5 archives are **not** used as as-of inputs | ok | - | Regression tests added for Day-Ahead | `test_backtest_trains_only_on_targets_ended_before_the_cutoff_and_ignores_the_future` |
+| 9 | Leakage | **Label-level and weather leakage: not found.** Folds train on targets ended before the test day. Weather uses run ≤ issue and retrieved ≤ issue. The historical-forecast and ERA5 archives are **not** used as as-of inputs. **Not verified (QA W81):** GSE values are masked by interval label from the *latest* archive, and the archive keeps no per-value first-retrieval or revision history, so a value backfilled or revised after a simulated issue cannot be excluded. Backtests are therefore latest-archive hindcasts | limitation | `run.load_obs`, `actuals.series` | Stated in the report, the UI and `dayahead.json` (`gse_availability`). An as-of GSE archive would be follow-up work | `test_backtest_trains_only_on_targets_ended_before_the_cutoff_and_ignores_the_future` |
 
 Curtailment is not inferred. No documented curtailment exists in the archive, and a drop in
 output is treated as observed low generation.
@@ -50,7 +50,7 @@ output is treated as observed low generation.
     - `@wxwin`: GSE only, same window. This separates the effect of the shorter, more recent window from the effect of weather.
   - `require`: the spatial variant requires the west-east pressure difference, so it cannot silently duplicate the local variant on collector runs without western points.
   - Per-fold weather report.
-- **`forecasting/mlmodels.py`**: `PowerCurve`, an isotonic fleet curve on `wx_hub_mean` using the last 21 days, with no tuning. Also `WEATHER_SPECS` and `needs_weather`.
+- **`forecasting/mlmodels.py`**: `PowerCurve`, an isotonic fleet curve on `wx_hub_mean` using the last 21 days, with no tuning. Tied wind values are aggregated with weights before pool-adjacent-violators, so the fit does not depend on input order (QA W81-3). Also `WEATHER_SPECS` and `needs_weather`.
 - **`forecasting/weather_points.py`**: `icon_source` uses the collector's ICON runs (SHA-256 verified) for runs the multi-point archive lacks. This adds +17 runs, from 16.11.
 - **`forecasting/day_ahead.py`** (new): the contract, backtest, live issue, evaluation, day selection and SVG chart.
 - **`forecasting/run.py`**
@@ -61,6 +61,10 @@ output is treated as observed low generation.
   - `forecast-tournament.yml` also checks out `data/weather` and runs `day-ahead`. That step evaluates only and issues nothing.
   - New `forecast-day-ahead.yml` runs **only when `vars.DAY_AHEAD_ENABLED == 'true'`**, for both the schedule and manual dispatch.
 - **`forecast_page.py`**: the Day-Ahead block shows **metrics only**. No forecast MW series is sent to the site, and `PUBLISH_FORECAST` stays `False`.
+- **Storage disclosure (QA W81)**: the `forecast-data` branch is **public**.
+  - The daily job writes the backtest evaluation there (past hours: JSON, hourly CSV, HTML/SVG, 24-row CSVs).
+  - If the owner enables `DAY_AHEAD_ENABLED`, the live ledger appends **next-day hourly MW in plain text** there.
+  - `PUBLISH_FORECAST` only controls the website. Enabling the live issue is a separate release decision.
 
 The OpenSTEF evaluation is unchanged. It still uses the legacy `tournament.run` path, so its
 weather variant still cannot use weather. That is a follow-up item.
@@ -137,6 +141,7 @@ GFS / ECMWF: at most 1 eligible fold, because the history starts 27.11. Visual C
 - Regimes are on actual MW: low < 10, high > 150.
 - Ramp hours: |Δ actual over 3 h| ≥ 50 MW, with the direction hit rate.
 - Models are compared on common days only, with day-block bootstrap skill against persistence.
+- Evidence counts only **eligible observed days** (QA W81-1): the days every model issued that have ≥ 20 of 24 valid GSE hours. Issued but pending, unobserved or barely observed days are reported in `day_counts` and never advance the 14- or 28-day thresholds.
 - Status:
   - `insufficient_evidence` below 14 days;
   - a backtest is at most `experimental`;
@@ -145,17 +150,19 @@ GFS / ECMWF: at most 1 eligible fold, because the history starts 27.11. Visual C
 
 ### Backtest result
 
-Final run: `evaluation/dayahead.json`, local. Common delivery days:
+Final run after the QA W81 fixes (`evaluation/dayahead.json`, local, same snapshot). Common
+delivery days. Only eligible observed days count: one issued day had too few valid GSE hours and
+one had none, so 24 of 26 count in the GSE-only cohort:
 
 | Cohort | Model | MAE, MW | Bias, MW | Mean abs. daily energy error, MWh (%) | MAE low / high, MW | Ramp direction hit | Skill CI |
 |---|---|---:|---:|---:|---:|---:|---|
 | Weather days (9) | LightGBM + weather | 38.4 | −28.9 | 742 (31 %) | 5.4 / 82.2 | 0.27 | [+0.34, +0.73] |
 | Weather days (9) | Ridge + weather | 39.6 | −17.4 | 684 (28 %) | 16.2 / 55.6 | 0.30 | [+0.29, +0.72] |
-| Weather days (9) | Power curve + weather | 39.0 | −29.3 | 766 (34 %) | 7.0 / 77.2 | 0.22 | [+0.34, +0.70] |
+| Weather days (9) | Power curve + weather | 38.8 | −29.0 | 760 (34 %) | see JSON | see JSON | [+0.35, +0.70] |
 | Weather days (9) | Best GSE-only (CatBoost) | 60.0 | −37.5 | 1 144 (44 %) | 24.6 / 132.4 | 0.05 | [−0.01, +0.55] |
 | Weather days (9) | Persistence | 85.9 | −39.7 | 2 010 (80 %) | 62.8 / 145.3 | 0.00 | reference |
-| All days (26), GSE only | CatBoost | 54.6 | −26.5 | 1 043 (54 %) | 31.6 / 139.4 | 0.04 | [+0.03, +0.35] |
-| All days (26), GSE only | Persistence | 68.8 | −25.5 | 1 590 (80 %) | 40.5 / 150.6 | 0.00 | reference |
+| All days (24 observed of 26 issued), GSE only | CatBoost | 55.4 | −26.6 | 1 043 (54 %) | see JSON | see JSON | [+0.03, +0.33] |
+| All days (24 observed of 26 issued), GSE only | Persistence | 69.9 | −25.9 | 1 590 (80 %) | see JSON | see JSON | reference |
 
 Weather roughly halves the error at high output and cuts the low-output error by a factor of
 4-5. Large errors remain:

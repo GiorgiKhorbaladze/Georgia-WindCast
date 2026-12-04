@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-04T18:05:20+00:00",
+ "generated_at": "2026-12-04T18:56:25+00:00",
  "contract": "day-ahead/1",
  "definition": {
   "issue": "12:00 Asia/Tbilisi (08:00 UTC)",
@@ -7,7 +7,9 @@
   "resolution": "hourly mean MW",
   "energy": "sum of 24 hourly means x 1 h (MWh)",
   "cutoff": "end of the last complete GSE hour (20/20 periods) <= issue",
-  "weather": "newest run with run <= cutoff and retrieved <= cutoff, at most 24 h old"
+  "weather": "newest run with run <= cutoff and retrieved <= cutoff, at most 24 h old",
+  "gse_availability": "backtest = latest-archive hindcast: GSE hours masked by interval label (ended <= cutoff); whether each value was already retrieved, or later revised, at the simulated issue is NOT verified (no per-value retrieval history in the archive). Weather is as-of.",
+  "storage": "public repository branch forecast-data (not private); the site shows metrics only"
  },
  "kinds": {
   "backtest": {
@@ -23,20 +25,29 @@
       "lightgbm",
       "catboost"
      ],
-     "days": 26,
-     "hours": 590,
+     "days": 24,
+     "day_counts": {
+      "issued": 26,
+      "eligible_observed": 24,
+      "complete_24h": 24,
+      "partial_below_threshold": 1,
+      "partial_eligible": 0,
+      "zero_valid_or_pending": 1,
+      "min_valid_hours": 20
+     },
+     "hours": 576,
      "scores": [
       {
        "model_id": "catboost",
-       "hours": 590,
-       "independent_days": 26,
-       "mae": 54.625458057372875,
-       "rmse": 76.04058027633734,
-       "bias": -26.47229732872881,
+       "hours": 576,
+       "independent_days": 24,
+       "mae": 55.37050867317708,
+       "rmse": 76.81040137399972,
+       "bias": -26.55983327404514,
        "low_wind": {
-        "hours": 206,
-        "mae": 31.554677173058256,
-        "bias": 31.156502294417475
+        "hours": 201,
+        "mae": 32.269430088308454,
+        "bias": 31.925033445522388
        },
        "high_generation": {
         "hours": 99,
@@ -54,23 +65,23 @@
         "mean_net_mwh": -637.4359985770833,
         "mean_abs_pct": 53.92961285476308
        },
-       "skill": 0.20574403427999388,
+       "skill": 0.2081147273205003,
        "skill_90ci": [
-        0.03246125315520756,
-        0.3491994081144872
+        0.030650520528458177,
+        0.3347625351910036
        ]
       },
       {
        "model_id": "xgboost",
-       "hours": 590,
-       "independent_days": 26,
-       "mae": 55.26898996127119,
-       "rmse": 76.9661935914799,
-       "bias": -27.543484786355933,
+       "hours": 576,
+       "independent_days": 24,
+       "mae": 56.08465923446181,
+       "rmse": 77.77568483790951,
+       "bias": -27.692201155989583,
        "low_wind": {
-        "hours": 206,
-        "mae": 28.899471264320386,
-        "bias": 28.49666394490291
+        "hours": 201,
+        "mae": 29.570196669402982,
+        "bias": 29.233841405721396
        },
        "high_generation": {
         "hours": 99,
@@ -88,23 +99,23 @@
         "mean_net_mwh": -664.6128277437499,
         "mean_abs_pct": 60.68018464487835
        },
-       "skill": 0.19638705912629262,
+       "skill": 0.19790125221419097,
        "skill_90ci": [
-        0.03675977524696907,
-        0.3585225103335002
+        0.032913409814740564,
+        0.3677122655402251
        ]
       },
       {
        "model_id": "lightgbm",
-       "hours": 590,
-       "independent_days": 26,
-       "mae": 56.312598235169496,
-       "rmse": 77.79466389947444,
-       "bias": -27.197639701610168,
+       "hours": 576,
+       "independent_days": 24,
+       "mae": 57.077490799739586,
+       "rmse": 78.5737878805668,
+       "bias": -27.255557579600698,
        "low_wind": {
-        "hours": 206,
-        "mae": 30.80450736092233,
-        "bias": 30.572633362378642
+        "hours": 201,
+        "mae": 31.531613763432837,
+        "bias": 31.370371256467664
        },
        "high_generation": {
         "hours": 99,
@@ -122,23 +133,23 @@
         "mean_net_mwh": -654.1333819104167,
         "mean_abs_pct": 56.364703339710175
        },
-       "skill": 0.1812129603288435,
+       "skill": 0.18370220088462164,
        "skill_90ci": [
-        -0.002862748878454532,
-        0.3205473458839973
+        0.014851988228439158,
+        0.3596805766157921
        ]
       },
       {
        "model_id": "climatology",
-       "hours": 590,
-       "independent_days": 26,
-       "mae": 56.575196544830504,
-       "rmse": 72.90462956195958,
-       "bias": -19.139350549067796,
+       "hours": 576,
+       "independent_days": 24,
+       "mae": 57.49331008793403,
+       "rmse": 73.70249239653057,
+       "bias": -19.376976676822917,
        "low_wind": {
-        "hours": 206,
-        "mae": 40.6111044788835,
-        "bias": 40.53428627500001
+        "hours": 201,
+        "mae": 41.33131827139303,
+        "bias": 41.25258916691542
        },
        "high_generation": {
         "hours": 99,
@@ -156,23 +167,23 @@
         "mean_net_mwh": -465.04744024375003,
         "mean_abs_pct": 54.42481203051942
        },
-       "skill": 0.17739477222656375,
+       "skill": 0.17775533172434677,
        "skill_90ci": [
-        -0.006344106198728042,
-        0.2878812506628591
+        -0.0016277060735685794,
+        0.30254893412446476
        ]
       },
       {
        "model_id": "ridge",
-       "hours": 590,
-       "independent_days": 26,
-       "mae": 59.195851110423725,
-       "rmse": 75.66305858684846,
-       "bias": -18.436341904999992,
+       "hours": 576,
+       "independent_days": 24,
+       "mae": 59.973777251822916,
+       "rmse": 76.37830844883995,
+       "bias": -18.224266086545143,
        "low_wind": {
-        "hours": 206,
-        "mae": 46.435590221601935,
-        "bias": 46.1948221973301
+        "hours": 201,
+        "mae": 47.54133351119403,
+        "bias": 47.3913677738806
        },
        "high_generation": {
         "hours": 99,
@@ -190,23 +201,23 @@
         "mean_net_mwh": -437.3823860770833,
         "mean_abs_pct": 54.86407674339669
        },
-       "skill": 0.1392903682208778,
+       "skill": 0.14228075394788808,
        "skill_90ci": [
-        -0.026435776212212023,
-        0.24622119805349355
+        -0.0005811886857928382,
+        0.2433917092212538
        ]
       },
       {
        "model_id": "persistence",
-       "hours": 590,
-       "independent_days": 26,
-       "mae": 68.77563457500001,
-       "rmse": 95.55188103490842,
-       "bias": -25.534889871101694,
+       "hours": 576,
+       "independent_days": 24,
+       "mae": 69.92238722387154,
+       "rmse": 96.62217343078689,
+       "bias": -25.85307737126736,
        "low_wind": {
-        "hours": 206,
-        "mae": 40.49163576771845,
-        "bias": 39.13524452742718
+        "hours": 201,
+        "mae": 41.18019163208956,
+        "bias": 39.79005931616915
        },
        "high_generation": {
         "hours": 99,
@@ -245,6 +256,15 @@
       "power_curve+wx"
      ],
      "days": 9,
+     "day_counts": {
+      "issued": 9,
+      "eligible_observed": 9,
+      "complete_24h": 9,
+      "partial_below_threshold": 0,
+      "partial_eligible": 0,
+      "zero_valid_or_pending": 0,
+      "min_valid_hours": 20
+     },
      "hours": 216,
      "scores": [
       {
@@ -285,34 +305,34 @@
        "model_id": "power_curve+wx",
        "hours": 216,
        "independent_days": 9,
-       "mae": 39.03657022986111,
-       "rmse": 51.58071099829006,
-       "bias": -29.27549284050926,
+       "mae": 38.830866526157415,
+       "rmse": 51.29348071965836,
+       "bias": -29.01002617384259,
        "low_wind": {
         "hours": 70,
-        "mae": 6.951727225714286,
-        "bias": 6.732042494285714
+        "mae": 6.966220082857144,
+        "bias": 6.749366780000001
        },
        "high_generation": {
         "hours": 59,
-        "mae": 77.21474867711865,
-        "bias": -77.21474867711865
+        "mae": 76.52910121949152,
+        "bias": -76.52910121949152
        },
        "ramps": {
         "hours": 37,
-        "mae": 60.07057539324326,
+        "mae": 59.87996998783784,
         "direction_hit_rate": 0.21621621621621623
        },
        "energy": {
         "days_24h": 9,
-        "mean_abs_mwh": 765.7775489277778,
-        "mean_net_mwh": -702.6118281722223,
-        "mean_abs_pct": 34.098067048484005
+        "mean_abs_mwh": 759.7145044833334,
+        "mean_net_mwh": -696.2406281722223,
+        "mean_abs_pct": 33.82207467865721
        },
-       "skill": 0.545428538534481,
+       "skill": 0.5478239086366918,
        "skill_90ci": [
-        0.3436197990208083,
-        0.6980106932511163
+        0.34716087992393063,
+        0.6990642654053637
        ]
       },
       {

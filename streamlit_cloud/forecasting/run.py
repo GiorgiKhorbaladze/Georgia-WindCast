@@ -299,7 +299,8 @@ def cmd_day_ahead(data_dir: Path, out: Path, now: datetime) -> dict:
     the archive (BACKTEST, labelled as such) and the evaluation of genuinely issued LIVE records
     (day_ahead/live, written only by the gated day-ahead-issue command). Writes
     evaluation/dayahead.json, the hourly comparison CSV, one 24-row CSV per selected day and an
-    internal research report (SVG charts). No forecast value goes to the website."""
+    research report (SVG charts), all in the PUBLIC forecast-data branch (past hours only). No
+    forecast value goes to the website."""
     from forecasting import day_ahead as da, mlmodels, tournament, weather_points
 
     obs = load_obs(data_dir, now.date(), EVAL_DAYS)
@@ -316,7 +317,11 @@ def cmd_day_ahead(data_dir: Path, out: Path, now: datetime) -> dict:
         "issue": "12:00 Asia/Tbilisi (08:00 UTC)", "delivery": "next local calendar day 00:00-24:00 Asia/Tbilisi",
         "resolution": "hourly mean MW", "energy": "sum of 24 hourly means x 1 h (MWh)",
         "cutoff": "end of the last complete GSE hour (20/20 periods) <= issue",
-        "weather": "newest run with run <= cutoff and retrieved <= cutoff, at most %d h old" % da.MAX_WEATHER_RUN_AGE_H},
+        "weather": "newest run with run <= cutoff and retrieved <= cutoff, at most %d h old" % da.MAX_WEATHER_RUN_AGE_H,
+        "gse_availability": "backtest = latest-archive hindcast: GSE hours masked by interval label (ended <= cutoff); "
+                            "whether each value was already retrieved, or later revised, at the simulated issue is NOT "
+                            "verified (no per-value retrieval history in the archive). Weather is as-of.",
+        "storage": "public repository branch forecast-data (not private); the site shows metrics only"},
         "thresholds": {"low_mw": da.LOW_MW, "high_mw": da.HIGH_MW, "ramp_mw_3h": da.RAMP_MW,
                        "energy_pct_min_mwh": da.ENERGY_PCT_MIN_MWH, "min_days": da.MIN_DAYS,
                        "live_min_days": da.LIVE_MIN_DAYS},
@@ -349,7 +354,8 @@ def cmd_day_ahead(data_dir: Path, out: Path, now: datetime) -> dict:
 
 
 def _day_ahead_report(ev: Path, H, sel: dict, top: list[str], rep: dict, recs: list[dict]) -> None:
-    """Internal research report: one SVG chart and one 24-row CSV per selected day."""
+    """Research report: one SVG chart and one 24-row CSV per selected day (stored in the public
+    forecast-data branch; past delivery days only)."""
     from forecasting import day_ahead as da
 
     issued = {(r["model_id"], r["target_date"]): r for r in recs}
@@ -373,8 +379,11 @@ def _day_ahead_report(ev: Path, H, sel: dict, top: list[str], rep: dict, recs: l
                       + f'<p><a href="dayahead_days/{label}_{day}.csv">24-row CSV</a></p>')
     html = ("<!doctype html><meta charset='utf-8'><title>Day-Ahead research report</title>"
             "<body style='font-family:sans-serif;max-width:900px;margin:auto'>"
-            "<h1>Day-Ahead backtest (experimental, internal research)</h1>"
+            "<h1>Day-Ahead backtest (experimental, research)</h1>"
             "<p><b>Historical backtest with simulated issuance; not live forecast accuracy.</b> "
+            "Latest-archive hindcast: GSE hours are masked by interval label, but whether each GSE value "
+            "was already available (or later revised) at the simulated issue is not verified; weather "
+            "inputs are as-of. Stored in the public forecast-data branch. "
             f"Contract {da.CONTRACT}. Generated {rep['generated_at']}. Selection criterion (fixed before selection): "
             f"{sel.get('criterion')}. Eligible days: {sel.get('eligible_days', 0)}; excluded low-generation days: "
             f"{sel.get('excluded_low_generation_days', 0)}.</p>" + "".join(blocks) + "</body>")

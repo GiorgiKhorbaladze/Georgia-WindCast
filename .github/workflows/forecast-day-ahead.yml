@@ -7,8 +7,10 @@ name: Day-Ahead live issue (experimental)
 # has begun nothing is issued. The daily tournament workflow evaluates these records.
 # OFF BY DEFAULT (fail closed): the job runs only when the owner sets the repository variable
 # DAY_AHEAD_ENABLED=true, for scheduled AND manual runs. Merging this file starts nothing.
-# Reads the `data` branch; writes only forecast-data/day_ahead/. No external request, no
-# publication: streamlit_cloud/mwmodel.py keeps the website's forecast switch off.
+# Reads the `data` branch; writes only forecast-data/day_ahead/. No external request.
+# DISCLOSURE: the forecast-data branch of this repository is PUBLIC. Once enabled, this job appends
+# next-day hourly MW forecasts there in plain text. streamlit_cloud/mwmodel.py PUBLISH_FORECAST only
+# keeps them off the website; enabling DAY_AHEAD_ENABLED is the owner's separate release decision.
 on:
   schedule:
     - cron: "3 8 * * *"  # 12:03 Tbilisi: the 07:00-08:00 UTC GSE hour is complete by then

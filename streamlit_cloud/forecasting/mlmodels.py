@@ -219,17 +219,24 @@ class PowerCurve(ModelSpec):
 
 
 def isotonic(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Pool-adjacent-violators fit; returns block centres and block means (flat beyond the ends)."""
-    order = np.argsort(x, kind="mergesort")
-    blocks: list[list[float]] = []  # [sum, count, x_first, x_last]
-    for xi, yi in zip(x[order], y[order], strict=True):
-        blocks.append([yi, 1.0, xi, xi])
+    """Weighted pool-adjacent-violators fit (QA W81-3: invariant to the order of tied x).
+
+    Identical x values are first aggregated into one point weighted by its count (mean y), so the
+    fit depends only on the training multiset. Returns strictly increasing knots (the weighted
+    centre of each pooled block) and block means; prediction is linear interpolation between knots
+    and flat beyond the ends (np.interp)."""
+    ux, inv = np.unique(np.asarray(x, dtype=float), return_inverse=True)
+    sums = np.bincount(inv, weights=np.asarray(y, dtype=float))
+    counts = np.bincount(inv).astype(float)
+    blocks: list[list[float]] = []  # [sum y, count, sum x*count]
+    for xi, si, ni in zip(ux, sums, counts, strict=True):
+        blocks.append([si, ni, xi * ni])
         while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1]:
-            s_, n_, _, last = blocks.pop()
+            s_, n_, xs_ = blocks.pop()
             blocks[-1][0] += s_
             blocks[-1][1] += n_
-            blocks[-1][3] = last
-    knots = np.array([(b[2] + b[3]) / 2 for b in blocks])
+            blocks[-1][2] += xs_
+    knots = np.array([b[2] / b[1] for b in blocks])
     return knots, np.array([b[0] / b[1] for b in blocks])
 
 
