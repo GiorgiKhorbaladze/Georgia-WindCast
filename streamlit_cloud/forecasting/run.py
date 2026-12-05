@@ -19,6 +19,13 @@
     Daily challenger tournament (forecasting/tournament.py): all available models on the same
     independent day folds, GSE-only and, once as-of weather runs exist, with weather ablations.
 
+``python -m forecasting.run day-ahead --data-dir DATA --out-dir OUT``
+    Day-Ahead contract (12:00 Asia/Tbilisi issue, next local day, 24 hourly MW): backtest over the
+    archive plus evaluation of genuinely issued live records (forecasting/day_ahead.py).
+
+``python -m forecasting.run day-ahead-issue --data-dir DATA --out-dir OUT``
+    One LIVE Day-Ahead issue into the append-only day_ahead/live ledger. Gated workflow only.
+
 ``python -m forecasting.run evaluate --data-dir DATA --out-dir OUT``
     Scores both ledgers against the GSE observations and writes OUT/evaluation/*.
 
@@ -234,35 +241,168 @@ def source_health(out: Path, results: list[dict], now: datetime) -> dict:
 def cmd_tournament(data_dir: Path, out: Path, now: datetime) -> dict:
     """GSE-only, then for every weather source with stored runs: local and local + west predictors.
 
-    Sources: Open-Meteo ICON (forecasting/weather_points.py), NOAA GFS and ECMWF IFS
-    (forecasting/weather_sources.py). Every variant uses the same folds, so source x predictor-set
-    x model combinations are compared on identical independent days."""
+    Sources: Open-Meteo ICON (multi-point archive extended by the collector's ICON runs,
+    forecasting/weather_points.icon_source), NOAA GFS and ECMWF IFS (forecasting/weather_sources.py)
+    and the Visual Crossing pilot. The GSE-only predictions are computed ONCE and reused by every
+    weather variant (identical models, folds and training rows), and each weather variant is
+    trained on its weather-eligible window and scored on the issues that had as-of weather
+    (tournament.run_weather). Every variant uses the same independent day folds."""
     from forecasting import tournament, weather_points, weather_sources
 
     obs = load_obs(data_dir, now.date(), EVAL_DAYS)
     report: dict = {"generated_at": now.isoformat(), "independence_unit": "local day",
                     "min_days": tournament.MIN_DAYS, "horizons_h": list(tournament.HORIZONS), "variants": {},
-                    "sources": {}}
-    loaders = {"icon_openmeteo": (weather_points.available_runs(out), lambda r: weather_points.load_run(out, r))}
+                    "sources": {}, "weather_rule": {
+                        "window": "weather variants train only on rows whose as-of run existed (run <= issue and "
+                                  "retrieved <= issue), with >= %d distinct target days" % tournament.WEATHER_MIN_TRAIN_DAYS,
+                        "column_coverage": tournament.WEATHER_MIN_TRAIN_COVERAGE,
+                        "cohort": "issues with as-of weather; all models scored on exactly these cases",
+                        "suffixes": {"+wx": "GSE + weather, weather window", "@wxwin": "GSE only, weather window",
+                                     "(none)": "GSE only, full history (same as gse_only)"},
+                        "interpolation": "3-hourly sources: linear in time between steps of the same run <= %d h apart"
+                                         % tournament.INTERPOLATE_MAX_STEP_H}}
+    icon_runs, icon_load, icon_prov = weather_points.icon_source(out, data_dir)
+    loaders = {"icon_openmeteo": (icon_runs, icon_load)}
+    report["sources"]["icon_openmeteo"] = {"runs": len(icon_runs), **icon_prov}
     for src in ("gfs", "ecmwf", "visualcrossing"):
         loaders[src] = (weather_sources.available_runs(out, src),
                         lambda r, s=src: weather_sources.load_run(out, s, r))
-    variants = {"gse_only": None}
-    for src, (runs, load) in loaders.items():
-        report["sources"][src] = {"runs": len(runs)}
-        if runs:
-            for name, regions in (("local_weather", ("east",)), ("local_plus_west", ("east", "central", "west"))):
-                variants[f"{src}_{name}"] = tournament.weather_features(runs, load, regions)
+        report["sources"][src] = {"runs": len(loaders[src][0])}
     (out / "evaluation").mkdir(parents=True, exist_ok=True)
-    for name, fn in variants.items():
-        res = tournament.run(obs, weather=fn)
-        report["variants"][name] = {"status": res["status"], "scores": res["scores"], "notes": res["notes"],
-                                    "excluded": res["excluded"], "weather_features": res["weather_features"]}
-        res["predictions"].to_csv(out / "evaluation" / f"tournament_{name}.csv.gz", index=False)
-    if len(variants) == 1:
+    res = tournament.run(obs)
+    base = res["predictions"]
+    report["variants"]["gse_only"] = {"status": res["status"], "scores": res["scores"], "notes": res["notes"],
+                                      "excluded": res["excluded"], "weather_features": res["weather_features"]}
+    base.to_csv(out / "evaluation" / "tournament_gse_only.csv.gz", index=False)
+    names = ["gse_only"]
+    for src, (runs, load) in loaders.items():
+        if not runs:
+            continue
+        for name, regions, require in (("local_weather", ("east",), ()),
+                                       ("local_plus_west", ("east", "central", "west"), ("dp_west_east",))):
+            fn = tournament.weather_features(runs, load, regions)
+            r = tournament.run_weather(obs, fn, base, require=require)
+            key = f"{src}_{name}"
+            names.append(key)
+            report["variants"][key] = {"status": r["status"], "scores": r["scores"], "notes": r["notes"],
+                                       "excluded": r["excluded"], "weather_features": r["weather_features"],
+                                       "weather_folds": r["weather_folds"]}
+            r["predictions"].to_csv(out / "evaluation" / f"tournament_{key}.csv.gz", index=False)
+    if len(names) == 1:
         report["weather_ablation"] = "not run: no as-of weather runs stored yet"
     (out / "evaluation" / "tournament.json").write_text(json.dumps(report, indent=1, default=str) + "\n")
-    return {"result": "tournament", "variants": list(variants), "sources": report["sources"]}
+    return {"result": "tournament", "variants": names, "sources": report["sources"]}
+
+
+def cmd_day_ahead(data_dir: Path, out: Path, now: datetime) -> dict:
+    """Day-Ahead contract day-ahead/1 (forecasting/day_ahead.py): simulated 12:00-local issues over
+    the archive (BACKTEST, labelled as such) and the evaluation of genuinely issued LIVE records
+    (day_ahead/live, written only by the gated day-ahead-issue command). Writes
+    evaluation/dayahead.json, the hourly comparison CSV, one 24-row CSV per selected day and an
+    research report (SVG charts), all in the PUBLIC forecast-data branch (past hours only). No
+    forecast value goes to the website."""
+    from forecasting import day_ahead as da, mlmodels, tournament, weather_points
+
+    obs = load_obs(data_dir, now.date(), EVAL_DAYS)
+    y = tournament.hourly(obs)
+    runs, load, prov = weather_points.icon_source(out, data_dir)
+    weather = tournament.weather_features(runs, load, ("east",)) if runs else None
+    gse = [mlmodels.RidgeLags(), mlmodels.Xgb(), mlmodels.Lgbm(), mlmodels.CatBoost()]
+    gse = [m for m in gse if m.status() == "available"]
+    wx = [m for m in [*gse, mlmodels.PowerCurve()] if m.status() == "available"] if weather else []
+    fc, notes = da.backtest(obs, gse, wx, weather, runs, "icon_openmeteo")
+    ev = out / "evaluation"
+    (ev / "dayahead_days").mkdir(parents=True, exist_ok=True)
+    rep: dict = {"generated_at": now.isoformat(), "contract": da.CONTRACT, "definition": {
+        "issue": "12:00 Asia/Tbilisi (08:00 UTC)", "delivery": "next local calendar day 00:00-24:00 Asia/Tbilisi",
+        "resolution": "hourly mean MW", "energy": "sum of 24 hourly means x 1 h (MWh)",
+        "cutoff": "end of the last complete GSE hour (20/20 periods) <= issue",
+        "weather": "newest run with run <= cutoff and retrieved <= cutoff, at most %d h old" % da.MAX_WEATHER_RUN_AGE_H,
+        "gse_availability": "backtest = latest-archive hindcast: GSE hours masked by interval label (ended <= cutoff); "
+                            "whether each value was already retrieved, or later revised, at the simulated issue is NOT "
+                            "verified (no per-value retrieval history in the archive). Weather is as-of.",
+        "storage": "public repository branch forecast-data (not private); the site shows metrics only"},
+        "thresholds": {"low_mw": da.LOW_MW, "high_mw": da.HIGH_MW, "ramp_mw_3h": da.RAMP_MW,
+                       "energy_pct_min_mwh": da.ENERGY_PCT_MIN_MWH, "min_days": da.MIN_DAYS,
+                       "live_min_days": da.LIVE_MIN_DAYS},
+        "weather_source": {"name": "icon_openmeteo", **prov}, "notes": notes, "kinds": {}}
+    gse_ids = ["persistence", "climatology", *[m.model_id for m in gse]]
+    wx_ids = [*gse_ids, *[m.model_id + "+wx" for m in wx]]
+    for kind, recs in (("backtest", [f.record() for f in fc]), ("live", da.read_ledger(out))):
+        H = da.hourly_frame(recs, y)
+        if H.empty:
+            rep["kinds"][kind] = {"forecasts": 0, "status": "insufficient_evidence"}
+            continue
+        if kind == "live":
+            H = H[H["timing"] == "on_time"]  # late issues are counted, never scored with on-time ones
+        present = set(H["model_id"])
+        cohorts = {"gse_models_all_days": da.metrics(H, [m for m in gse_ids if m in present]),
+                   "with_weather_days": da.metrics(H, [m for m in wx_ids if m in present])}
+        D = da.daily_frame(H)
+        main = cohorts["with_weather_days"] if cohorts["with_weather_days"]["days"] else cohorts["gse_models_all_days"]
+        top = [s["model_id"] for s in main["scores"] if s["model_id"] != "persistence"][:3]
+        sel = da.select_days(H, D, top)
+        rep["kinds"][kind] = {"forecasts": len(recs), "late": sum(r["timing"] == "late" for r in recs),
+                              "cohorts": cohorts, "status": da.evidence_status(kind, main),
+                              "selected_days": sel, "daily": D.to_dict("records")}
+        H.to_csv(ev / f"dayahead_{kind}_hourly.csv.gz", index=False)
+        if kind == "backtest":
+            _day_ahead_report(ev, H, sel, top, rep, recs)
+    (ev / "dayahead.json").write_text(json.dumps(rep, indent=1, default=str) + "\n")
+    return {"result": "day_ahead", "backtest_forecasts": len(fc),
+            "status": {k: v.get("status") for k, v in rep["kinds"].items()}}
+
+
+def _day_ahead_report(ev: Path, H, sel: dict, top: list[str], rep: dict, recs: list[dict]) -> None:
+    """Research report: one SVG chart and one 24-row CSV per selected day (stored in the public
+    forecast-data branch; past delivery days only)."""
+    from forecasting import day_ahead as da
+
+    issued = {(r["model_id"], r["target_date"]): r for r in recs}
+    blocks = []
+    for label, day in sel.get("days", {}).items():
+        rows = H[(H.target_date == day) & H.model_id.isin(top)].sort_values(["model_id", "hour_local"])
+        wide = rows.pivot_table(index="hour_local", columns="model_id", values="forecast_mw").reindex(columns=top)
+        actual = rows.drop_duplicates("hour_local").set_index("hour_local")["actual_mw"]
+        csv = wide.assign(actual_gse_mw=actual).reset_index()
+        csv.insert(0, "hour_local", [f"{h:02d}:00" for h in csv.pop("hour_local")])
+        csv.insert(0, "target_date", day)
+        csv.to_csv(ev / "dayahead_days" / f"{label}_{day}.csv", index=False)
+        r0 = issued[(top[0], day)]
+        w = next((issued[(m, day)]["weather"] for m in top if issued[(m, day)].get("weather")), None)
+        valid = int(actual.notna().sum())
+        sub = (f"BACKTEST: simulated issue {r0['issued_at_utc'][:16]}Z (12:00 Tbilisi), data cutoff "
+               f"{r0['data_cutoff_utc'][11:16]}Z; valid GSE hours {valid}/24\nweather: "
+               f"{w['source'] + ' run ' + w['run_utc'][:13] + 'Z, retrieved ' + w['retrieved_utc'][:16] + 'Z' if w else 'none'}"
+               "; not live forecast accuracy")
+        blocks.append(f"<h2>{label.title()} eligible day: {day}</h2>" + da.svg_chart(rows, f"Day-Ahead {day} (Asia/Tbilisi)", sub)
+                      + f'<p><a href="dayahead_days/{label}_{day}.csv">24-row CSV</a></p>')
+    html = ("<!doctype html><meta charset='utf-8'><title>Day-Ahead research report</title>"
+            "<body style='font-family:sans-serif;max-width:900px;margin:auto'>"
+            "<h1>Day-Ahead backtest (experimental, research)</h1>"
+            "<p><b>Historical backtest with simulated issuance; not live forecast accuracy.</b> "
+            "Latest-archive hindcast: GSE hours are masked by interval label, but whether each GSE value "
+            "was already available (or later revised) at the simulated issue is not verified; weather "
+            "inputs are as-of. Stored in the public forecast-data branch. "
+            f"Contract {da.CONTRACT}. Generated {rep['generated_at']}. Selection criterion (fixed before selection): "
+            f"{sel.get('criterion')}. Eligible days: {sel.get('eligible_days', 0)}; excluded low-generation days: "
+            f"{sel.get('excluded_low_generation_days', 0)}.</p>" + "".join(blocks) + "</body>")
+    (ev / "dayahead_report.html").write_text(html, encoding="utf-8")
+
+
+def cmd_day_ahead_issue(data_dir: Path, out: Path, now: datetime,
+                        clock=lambda: datetime.now(UTC).replace(microsecond=0)) -> dict:
+    """LIVE Day-Ahead issue (append-only day_ahead/live ledger). Only the gated workflow
+    forecast-day-ahead.yml calls this (repository variable DAY_AHEAD_ENABLED, off by default)."""
+    from forecasting import day_ahead as da, mlmodels, tournament, weather_points
+
+    obs = load_obs(data_dir, now.date(), EVAL_DAYS)
+    runs, load, _ = weather_points.icon_source(out, data_dir)
+    weather = tournament.weather_features(runs, load, ("east",)) if runs else None
+    gse = [m for m in (mlmodels.RidgeLags(), mlmodels.Xgb(), mlmodels.Lgbm(), mlmodels.CatBoost())
+           if m.status() == "available"]
+    wx = [m for m in [*gse, mlmodels.PowerCurve()] if m.status() == "available"] if weather else []
+    return da.issue_live(obs, out, now, clock, gse, wx, weather, runs, "icon_openmeteo")
 
 
 OPENSTEF_ISSUE_EVERY = timedelta(hours=5)  # workflow runs every 6 h
@@ -441,7 +581,7 @@ def cmd_weather(data_dir: Path, out: Path, now: datetime) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["issue", "backtest", "evaluate", "weather", "sources", "tournament", "vc-reserve",
-                                    "openstef"])
+                                    "openstef", "day-ahead", "day-ahead-issue"])
     ap.add_argument("--data-dir", type=Path)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--force", action="store_true", help="evaluate even if the last run is recent")
@@ -463,6 +603,10 @@ def main(argv: list[str] | None = None) -> int:
         result = cmd_tournament(a.data_dir, a.out_dir, now)
     elif a.cmd == "openstef":
         result = cmd_openstef(a.data_dir, a.out_dir, now, a.force)
+    elif a.cmd == "day-ahead":
+        result = cmd_day_ahead(a.data_dir, a.out_dir, now)
+    elif a.cmd == "day-ahead-issue":
+        result = cmd_day_ahead_issue(a.data_dir, a.out_dir, now)
     elif a.cmd == "weather":
         result = cmd_weather(a.data_dir, a.out_dir, now)
     elif a.cmd == "evaluate":

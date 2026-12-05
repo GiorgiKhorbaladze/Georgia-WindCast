@@ -115,7 +115,7 @@ def test_weather_without_training_coverage_is_not_used_and_ridge_stays_finite():
         return pd.DataFrame({"gfs:wind": np.where(issues > last, 7.0, np.nan)}, index=issues)
     res = tournament.run(obs(10, noise=2), specs=[mlmodels.Persistence(), mlmodels.RidgeLags()],
                          weather=weather, horizons=(1,))
-    assert res["weather_features"][1] == []  # dropped: < 80 % of training rows had it
+    assert res["weather_features"][1] == {}  # dropped in every fold: < 80 % of training rows had it
     assert {r["model_id"] for r in res["scores"]} == {"persistence", "ridge"}
     assert all(np.isfinite(r["mae"]) for r in res["scores"])
 

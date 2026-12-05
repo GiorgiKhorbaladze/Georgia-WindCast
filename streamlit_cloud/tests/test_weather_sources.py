@@ -174,14 +174,18 @@ def test_tournament_builds_a_variant_per_source_and_predictor_set(tmp_path, monk
     from forecasting import tournament
 
     calls = []
-    monkeypatch.setattr(tournament, "run", lambda obs, weather=None: calls.append(weather) or
-                        {"status": {}, "scores": [], "notes": [], "excluded": [], "weather_features": [],
-                         "predictions": __import__("pandas").DataFrame()})  # full run() shape, incl. #67 keys
+    empty = {"status": {}, "scores": [], "notes": [], "excluded": [], "weather_features": {},
+             "predictions": __import__("pandas").DataFrame()}  # full run() shape, incl. #67 keys
+    monkeypatch.setattr(tournament, "run", lambda obs, weather=None: calls.append(weather) or empty)
+    # weather variants reuse the GSE-only predictions (forecast-accuracy audit 04.12.2026)
+    monkeypatch.setattr(tournament, "run_weather", lambda obs, fn, base, **k: calls.append(fn) or
+                        {**empty, "weather_folds": {}})
     monkeypatch.setattr(frun, "load_obs", lambda *a, **k: __import__("pandas").Series(dtype=float))
     s3 = FakeS3((0, 3, 6))
     ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), RUN + timedelta(hours=8), (0, 3, 6))
     res = frun.cmd_tournament(tmp_path, tmp_path, RUN + timedelta(days=1))
     assert res["variants"] == ["gse_only", "ecmwf_local_weather", "ecmwf_local_plus_west"]
+    assert calls[0] is None and len(calls) == 3  # GSE-only computed once, then one call per variant
     assert res["sources"]["ecmwf"]["runs"] == 1 and res["sources"]["gfs"]["runs"] == 0
     report = json.loads((tmp_path / "evaluation" / "tournament.json").read_text())
     assert "weather_ablation" not in report

@@ -2,8 +2,10 @@ name: Challenger tournament (experimental forecasts)
 
 # Issue #57 stage II. Once a day: every available challenger (persistence, ridge, SARIMA/SARIMAX,
 # XGBoost, LightGBM, CatBoost, GRU) on the same independent day folds, GSE-only and with the as-of
-# weather ablations once weather runs exist. Reads the `data` branch and the forecast-data
-# branch; writes only `forecast-data/evaluation/tournament*`. No external request, no publication
+# weather ablations once weather runs exist, then the Day-Ahead backtest/evaluation (day-ahead/1).
+# Reads the `data` branch and the forecast-data branch; writes only `forecast-data/evaluation/`
+# (tournament*, dayahead*: past-hour backtest evaluations, in the PUBLIC forecast-data branch).
+# No external request, no website publication
 # (streamlit_cloud/mwmodel.py PUBLISH_FORECAST stays False).
 on:
   schedule:
@@ -46,7 +48,7 @@ jobs:
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
           git init -q data && git -C data remote add origin "https://github.com/$REPO.git"
           git -C data -c http.extraheader="$auth" fetch -q --depth 1 origin data
-          git -C data checkout -q FETCH_HEAD -- gse
+          git -C data checkout -q FETCH_HEAD -- gse weather  # weather: the collector's as-of ICON runs
           git init -q out && cd out
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -54,9 +56,15 @@ jobs:
           git -c http.extraheader="$auth" fetch -q --depth 1 origin forecast-data
           git checkout -q -b forecast-data FETCH_HEAD
       - name: Tournament
+        id: tournament
         working-directory: code/streamlit_cloud
         run: ../../venv/bin/python -W ignore -m forecasting.run tournament --data-dir ../../data --out-dir ../../out
+      - name: Day-Ahead backtest and live evaluation (contract day-ahead/1; evaluation only, issues nothing)
+        if: ${{ !cancelled() }}
+        working-directory: code/streamlit_cloud
+        run: ../../venv/bin/python -W ignore -m forecasting.run day-ahead --data-dir ../../data --out-dir ../../out
       - name: Commit and push (only when something changed)
+        if: ${{ !cancelled() }}
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

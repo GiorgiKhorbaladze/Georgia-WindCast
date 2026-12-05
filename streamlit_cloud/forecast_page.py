@@ -41,7 +41,8 @@ def fetch(path: str, base: str = BASE) -> str | None:
 
 @st.cache_data(ttl=timedelta(minutes=10), show_spinner=False)
 def load() -> dict:
-    out = {"board": None, "history": None, "day_ahead": None, "tournament": None, "openstef": None, "error": None}
+    out = {"board": None, "history": None, "day_ahead": None, "tournament": None, "openstef": None, "dayahead": None,
+           "error": None}
     try:
         text = fetch("evaluation/leaderboard.json")
         if text:
@@ -50,6 +51,8 @@ def load() -> dict:
             out["tournament"] = json.loads(tour) if tour else None
             ost = fetch("evaluation/openstef.json")
             out["openstef"] = json.loads(ost) if ost else None
+            dah = fetch("evaluation/dayahead.json")
+            out["dayahead"] = json.loads(dah) if dah else None
             for key, name in (("history", "history_backtest.csv"), ("history_live", "history_live.csv"),
                               ("day_ahead", "day_ahead_live.csv")):
                 body = fetch(f"evaluation/{name}")
@@ -70,6 +73,9 @@ def _csv(body: str | None) -> pd.DataFrame | None:
 
 
 def model_name(mid: str, lang: str) -> str:
+    for sfx, key in (("+wx", "fc_sfx_wx"), ("@wxwin", "fc_sfx_wxwin")):
+        if mid.endswith(sfx):
+            return model_name(mid[: -len(sfx)], lang) + tr(key, lang)
     key = f"fc_m_{mid}"
     return tr(key, lang) if key in T else mid
 
@@ -137,6 +143,7 @@ def render(lang: str, reader=None, now=None) -> None:
         st.subheader(tr("fc_history", lang))
         ui.chart(_history_chart(hist[hist.cadence == cadence], lang))
     _tournament(data.get("tournament"), lang)
+    _day_ahead_contract(data.get("dayahead"), lang)
     _openstef(data.get("openstef"), board, lang)
     ui.note(tr("fc_method", lang))
 
@@ -208,8 +215,47 @@ def _tournament(t: dict | None, lang: str) -> None:
         tr("fc_col_cases", lang): df.cases, tr("fc_col_indep", lang): df.independent_days,
         tr("fc_col_evidence", lang): [tr(f"fc_ev_{e}", lang) for e in df.evidence],
     }), hide_index=True, width="stretch")
+    for h, info in sorted((v.get("weather_folds") or {}).items(), key=lambda kv: int(kv[0])):
+        st.caption(tr("fc_tour_wxfolds", lang, used=info.get("folds_with_weather", 0), total=info.get("folds", 0), h=h))
     if t.get("weather_ablation"):
         st.caption(tr("fc_tour_noweather", lang))
+
+
+def day_ahead_table(rep: dict | None, kind: str = "backtest") -> dict | None:
+    """Metrics of the Day-Ahead evaluation (no forecast MW series: those never reach the site)."""
+    k = ((rep or {}).get("kinds") or {}).get(kind) or {}
+    cohorts = k.get("cohorts") or {}
+    name = "with_weather_days" if (cohorts.get("with_weather_days") or {}).get("days") else "gse_models_all_days"
+    c = cohorts.get(name)
+    if not c or not c.get("scores"):
+        return None
+    return {"cohort": name, "status": k.get("status", "insufficient_evidence"), "days": c["days"], "rows": c["scores"]}
+
+
+def _day_ahead_contract(rep: dict | None, lang: str) -> None:
+    """Contract day-ahead/1 (12:00-local issue, next local day): evaluation metrics only."""
+    summ = day_ahead_table(rep)
+    if not summ:
+        return
+    st.subheader(tr("fc_da", lang))
+    ui.note(tr("fc_da_note", lang))
+    st.caption(tr("fc_da_status", lang, status=tr(f"fc_da_st_{summ['status']}", lang), days=summ["days"])
+               + " " + tr(f"fc_da_cohort_{summ['cohort']}", lang) + ".")
+    fmt = lambda v, d=1: "-" if v is None else f"{v:.{d}f}"  # noqa: E731
+    rows = summ["rows"]
+    st.dataframe(pd.DataFrame({
+        tr("fc_col_model", lang): [model_name(r["model_id"], lang) for r in rows],
+        "MAE, MW": [fmt(r["mae"]) for r in rows], "RMSE, MW": [fmt(r["rmse"]) for r in rows],
+        "Bias, MW": [fmt(r["bias"]) for r in rows],
+        tr("fc_da_col_energy", lang): [fmt(r["energy"]["mean_abs_mwh"], 0) for r in rows],
+        tr("fc_da_col_low", lang): [fmt(r["low_wind"]["mae"]) for r in rows],
+        tr("fc_da_col_high", lang): [fmt(r["high_generation"]["mae"]) for r in rows],
+        tr("fc_da_col_ramp", lang): [fmt(r["ramps"]["direction_hit_rate"], 2) for r in rows],
+        tr("fc_col_ci", lang): ["-" if not r.get("skill_90ci") else f"{r['skill_90ci'][0]:+.2f} ... {r['skill_90ci'][1]:+.2f}"
+                                for r in rows],
+    }), hide_index=True, width="stretch")
+    if not ((rep.get("kinds") or {}).get("live") or {}).get("forecasts"):
+        st.caption(tr("fc_da_live_none", lang))
 
 
 OPENSTEF_VARIANTS = ("icon_openmeteo_local_weather", "gse_only")
