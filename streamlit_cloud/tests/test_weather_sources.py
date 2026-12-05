@@ -800,3 +800,85 @@ def test_stale_partial_cleanup_runs_even_when_nothing_is_due(tmp_path):
     old.write_text("{}")
     res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps)
     assert res["result"] == "unchanged" and not old.exists()
+
+
+# --- QA W82 residuals (05.12.2026, second review) ----------------------------------------------
+def test_w82_1_missing_etag_in_a_successful_attempt_refuses_the_run(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+
+    class Unversioned(FakeS3):  # every range succeeds, no ETag, object replaced between ranges
+        def get(self, url, headers):
+            st, body, h = super().get(url, headers)
+            if "Range" in headers and url.endswith(".grib2") and headers["Range"] != "bytes=0-0":
+                self.n = getattr(self, "n", 0) + 1
+                if self.n == 2:
+                    self.VALUES = {**self.VALUES, "10v": 99.0}
+            return st, body, {k: v for k, v in h.items() if k != "etag"}
+
+    with pytest.raises(ws.SourceError, match="no progress|ETag"):
+        ws.collect(tmp_path, "ecmwf", ws.Http(Unversioned(steps).get, sleep=lambda s: None), now, steps,
+                   clock=lambda: now)
+    assert ws.available_runs(tmp_path, "ecmwf") == []  # nothing accepted from an unversioned object
+
+
+class SecondFileChanges(FakeS3):
+    """The 3 h file changes after its first range: by 412 (If-Match honoured), by a new ETag that
+    ignores If-Match, or by losing its ETag."""
+
+    def __init__(self, steps, mode):
+        super().__init__(steps)
+        self.mode, self.n = mode, 0
+
+    def get(self, url, headers):
+        target = url == ws.ecmwf_file(RUN, 3, "grib2") and "Range" in headers and headers["Range"] != "bytes=0-0"
+        if target:
+            self.n += 1
+            if self.n >= 2:
+                if self.mode == "412":
+                    return 412, b"", {}
+                st, body, h = super().get(url, {k: v for k, v in headers.items() if k != "If-Match"})
+                if self.mode == "new-etag":
+                    return st, body, {**h, "etag": '"v9"'}
+                return st, body, {k: v for k, v in h.items() if k != "etag"}
+        return super().get(url, headers)
+
+
+@pytest.mark.parametrize("mode", ["412", "new-etag", "no-etag"])
+def test_w82_2_invalidated_new_messages_are_not_progress(tmp_path, mode):
+    from forecasting import run as frun
+
+    steps = (0, 3)
+    now = RUN + timedelta(hours=8)
+    first = ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=11).get, sleep=lambda s: None), now, steps)
+    assert first["result"] == "partial" and first["messages_kept"] == 11  # the whole 0 h file (A)
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    before = json.loads(part.read_text())["messages"]
+    prev = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "stored"}], now)
+    with pytest.raises(ws.SourceError, match="no progress"):
+        ws.collect(tmp_path, "ecmwf", ws.Http(SecondFileChanges(steps, mode).get, sleep=lambda s: None),
+                   now + timedelta(hours=1), steps)
+    assert json.loads(part.read_text())["messages"] == before  # A kept, the invalidated B entry gone
+    h = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "failed", "error": "no progress"}],
+                           now + timedelta(hours=1))
+    assert h["sources"]["ecmwf"]["consecutive_failures"] == 1
+    assert h["sources"]["ecmwf"]["last_success"] == prev["sources"]["ecmwf"]["last_success"]
+
+
+def test_w82_3_slow_trickling_body_is_cut_at_the_total_deadline():
+    import httpx
+
+    clock = Clock()
+
+    def chunks():
+        for _ in range(100):
+            clock.t += 20  # each chunk arrives within any read timeout, but the total keeps growing
+            yield b"x" * 10
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(206, content=chunks()))
+    with httpx.Client(transport=transport) as client:
+        http = ws.Http(lambda u, h: (0, b"", {}), sleep=clock.sleep, deadline=100.0, monotonic=clock.now)
+        http.get = ws.stream_get(client, lambda: http)
+        with pytest.raises(ws.BudgetExceeded):
+            http.fetch("https://example.invalid/f.grib2", (0, 999))
+    assert clock.t <= 100 + 20  # at most one chunk wait past the deadline

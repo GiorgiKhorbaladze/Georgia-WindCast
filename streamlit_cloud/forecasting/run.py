@@ -167,12 +167,11 @@ def cmd_sources(out: Path, now: datetime) -> dict:
 
     results = []
     with httpx.Client(timeout=httpx.Timeout(60.0), follow_redirects=False) as client:
-        def get(url: str, headers: dict) -> tuple[int, bytes, dict]:
-            r = client.get(url, headers=headers)
-            return r.status_code, r.content, {k.lower(): v for k, v in r.headers.items()}
         for source in ("gfs", "ecmwf"):
             try:
-                results.append(ws.collect(out, source, ws.Http(get), datetime.now(UTC).replace(microsecond=0),
+                http = ws.Http(lambda u, h: (0, b"", {}))
+                http.get = ws.stream_get(client, lambda http=http: http)  # total deadline while streaming
+                results.append(ws.collect(out, source, http, datetime.now(UTC).replace(microsecond=0),
                                           clock=lambda: datetime.now(UTC).replace(microsecond=0)))
             except Exception as exc:  # reported, never fatal for the other source
                 results.append({"source": source, "result": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]})

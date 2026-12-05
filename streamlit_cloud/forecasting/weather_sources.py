@@ -110,6 +110,23 @@ class Http:
         raise SourceError(f"gave up after retries (last: {last}): {url}")
 
 
+def stream_get(client, http_ref: Callable[[], Http]) -> Callable[[str, dict], tuple[int, bytes, dict]]:
+    """``Http.get`` for an httpx client that enforces the call's TOTAL deadline while a body streams
+    (QA W82-3 residual): httpx's timeout bounds each network wait, not the whole download, so a body
+    trickling in within the read timeout could run far past the budget. The deadline is checked after
+    every chunk; overshoot is at most one read wait (the client's read timeout)."""
+    def get(url: str, headers: dict) -> tuple[int, bytes, dict]:
+        http = http_ref()
+        with client.stream("GET", url, headers=headers) as r:
+            chunks = []
+            for chunk in r.iter_bytes():
+                chunks.append(chunk)
+                if http.deadline is not None and http.monotonic() > http.deadline:
+                    raise BudgetExceeded(f"time budget for this call used while downloading {url}")
+            return r.status_code, b"".join(chunks), {k.lower(): v for k, v in r.headers.items()}
+    return get
+
+
 # --- GFS ------------------------------------------------------------------------------------
 GFS_BASE = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 GFS_FIELDS = {  # idx "VAR:level" -> canonical field id
@@ -342,19 +359,22 @@ def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = S
     read from. Before a cached message of a URL is reused, the URL's current ETag is checked; if it
     differs (republished) every cached message of that URL is discarded. New range requests carry
     If-Match with the URL's ETag, so an object overwritten during the attempt answers 412 and the
-    URL's messages are discarded instead of mixing versions (QA W82-1). Objects without an ETag are
-    never cached. Any failure or the deadline raises Incomplete with the cache updated."""
+    URL's messages are discarded instead of mixing versions (QA W82-1). A range response without an
+    ETag refuses the run: the coherence of an unversioned multi-range object cannot be shown (W82-1
+    residual). Any failure or the deadline raises Incomplete with the cache updated; ``new`` counts
+    only messages obtained in this attempt that are still valid after invalidations (W82-2)."""
     cache = {} if cache is None else cache
     objects = {} if objects is None else objects
     raw: dict = {}
     acc: dict[int, dict] = {}
     log, cells, published = [], None, None
     checked: set[str] = set()
-    new = 0
+    new_keys: set[str] = set()  # messages obtained in THIS attempt and still valid (W82-2 residual)
 
     def drop(url: str) -> None:
         for k in [k for k, v in cache.items() if v["log"]["url"] == url]:
             del cache[k]
+            new_keys.discard(k)
         objects.pop(url, None)
 
     try:
@@ -379,17 +399,19 @@ def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = S
                         drop(m.url)
                         raise
                     v = _validator(hdrs)
+                    if v is None:  # no object version: coherence of a multi-range object is unprovable
+                        drop(m.url)
+                        raise SourceError(f"no ETag for {m.url}: object version unverifiable, run refused")
                     if known is not None and v != known:  # a server that ignored If-Match
                         drop(m.url)
                         raise VersionChanged(f"object changed since it was first read: {m.url}")
-                    if v is not None:
-                        objects[m.url] = v
+                    objects[m.url] = v
                     lm = _http_date(hdrs.get("last-modified", ""))
                     hit = cache[k] = dict(validator=v, values=[list(x) for x in decode_points(body)], log=dict(
                         field=m.key, step=step, period=list(m.period) if m.period else None, url=m.url,
                         offset=m.offset, length=m.length, sha256=hashlib.sha256(body).hexdigest(),
                         last_modified=lm.isoformat() if lm else None, etag=v))
-                    new += 1
+                    new_keys.add(k)
                 lm = datetime.fromisoformat(hit["log"]["last_modified"]) if hit["log"]["last_modified"] else None
                 if lm is not None and (published is None or lm > published):
                     published = lm
@@ -405,14 +427,15 @@ def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = S
                 log.append(hit["log"])
     except SourceError as exc:
         kept = sum(1 for v in cache.values() if v.get("validator"))
-        raise Incomplete(f"{exc} ({new} new this attempt, {kept} cacheable messages kept)", new=new) from exc
+        n = len(new_keys & set(cache))
+        raise Incomplete(f"{exc} ({n} new valid this attempt, {kept} cacheable messages kept)", new=n) from exc
     if not log:
         raise SourceError(f"{source}: no messages found for {run:%Y-%m-%d %HZ}")
     flags: list = []
     frame = normalise(source, raw, acc, run, list(steps), flags)
     res = RunResult(source, run, frame, published.isoformat() if published else "", log, cells or [])
     res.flags = flags
-    res.new = new
+    res.new = len(new_keys)
     return res
 
 
