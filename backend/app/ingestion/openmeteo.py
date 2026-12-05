@@ -37,7 +37,10 @@ class ProductSpec:
 FORECAST = ProductSpec(
     product="forecast",
     model="icon_global",
-    meta_model="dwd_icon",
+    # Open-Meteo moved the ICON metadata on 30.11.2026: /data/dwd_icon/... now answers 307 with
+    # Location /data/dwd_icon_global_native/static/meta.json (same schema). Redirects are never
+    # followed by the fetch policy, so the old path failed every run as client_error.
+    meta_model="dwd_icon_global_native",
     label="DWD ICON global (~13 km) via Open-Meteo",
     heights=(10, 80, 120, 180),
 )

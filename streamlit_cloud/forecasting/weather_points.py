@@ -29,7 +29,7 @@ import pandas as pd
 from forecasting.features import POINTS, RANGES, UNITS, VARIABLES, Run
 
 BASE = "https://api.open-meteo.com"
-MODEL, META_MODEL = "icon_global", "dwd_icon"
+MODEL, META_MODEL = "icon_global", "dwd_icon_global_native"  # moved 30.11.2026, see openmeteo.FORECAST
 FORECAST_DAYS = 4
 RETRY_AFTER = timedelta(hours=1)
 ROOT = Path("weather") / "points"
