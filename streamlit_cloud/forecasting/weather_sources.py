@@ -56,28 +56,75 @@ class Message:
     period: tuple[int, int] | None = None  # accumulation period (start_h, end_h) when relevant
 
 
+class BudgetExceeded(SourceError):
+    """The per-source time budget of this call is used up (checked before every request and sleep)."""
+
+
+class VersionChanged(SourceError):
+    """The provider object changed while we were reading it (If-Match failed or a new validator)."""
+
+
 @dataclass
 class Http:
-    """Range GET with retry/backoff (S3 answers 503 SlowDown under load)."""
+    """Range GET with retry/backoff (S3 answers 503 SlowDown under load).
+
+    ``deadline`` (monotonic seconds, set by collect for one source call) bounds the WHOLE call: it is
+    checked before every request attempt and every back-off sleep is shortened to the time left, so
+    one call overruns its budget by at most one request timeout (QA W82-3)."""
 
     get: Callable[[str, dict], tuple[int, bytes, dict]]
     sleep: Callable[[float], None] = time.sleep
     requests: int = 0
     bytes: int = 0
+    deadline: float | None = None
+    monotonic: Callable[[], float] = time.monotonic
 
-    def fetch(self, url: str, rng: tuple[int, int] | None = None) -> tuple[bytes, dict]:
-        headers = {"Range": f"bytes={rng[0]}-{rng[1]}"} if rng else {}
+    def fetch(self, url: str, rng: tuple[int, int] | None = None, headers: dict | None = None) -> tuple[bytes, dict]:
+        h = dict(headers or {})
+        if rng:
+            h["Range"] = f"bytes={rng[0]}-{rng[1]}"
+        last = None
         for attempt in range(8):
-            status, body, hdrs = self.get(url, headers)
+            if self.deadline is not None and self.monotonic() > self.deadline:
+                raise BudgetExceeded(f"time budget for this call used before {url}")
+            try:
+                status, body, hdrs = self.get(url, h)
+            except Exception as exc:  # noqa: BLE001 - only transport failures are retried
+                if not isinstance(exc, OSError) and type(exc).__module__.split(".")[0] not in ("httpx", "httpcore"):
+                    raise
+                status, body, hdrs = 503, b"", {"x-error": type(exc).__name__}
             self.requests += 1
             if status in (200, 206):
                 self.bytes += len(body)
                 return body, hdrs
+            if status == 412:
+                raise VersionChanged(f"object changed since it was first read: {url}")
             if status in (429, 500, 503):
-                self.sleep(min(30, 2 ** attempt))  # S3 SlowDown: back off up to ~2 minutes in total
+                last = hdrs.get("x-error") or status  # kept as evidence of WHY retries ran out
+                wait = min(30, 2 ** attempt)  # S3 SlowDown: back off up to ~2 minutes in total
+                if self.deadline is not None:
+                    wait = min(wait, max(0.0, self.deadline - self.monotonic()))
+                self.sleep(wait)
                 continue
             raise SourceError(f"http {status} for {url}")
-        raise SourceError(f"gave up after retries: {url}")
+        raise SourceError(f"gave up after retries (last: {last}): {url}")
+
+
+def stream_get(client, http_ref: Callable[[], Http]) -> Callable[[str, dict], tuple[int, bytes, dict]]:
+    """``Http.get`` for an httpx client that enforces the call's TOTAL deadline while a body streams
+    (QA W82-3 residual): httpx's timeout bounds each network wait, not the whole download, so a body
+    trickling in within the read timeout could run far past the budget. The deadline is checked after
+    every chunk; overshoot is at most one read wait (the client's read timeout)."""
+    def get(url: str, headers: dict) -> tuple[int, bytes, dict]:
+        http = http_ref()
+        with client.stream("GET", url, headers=headers) as r:
+            chunks = []
+            for chunk in r.iter_bytes():
+                chunks.append(chunk)
+                if http.deadline is not None and http.monotonic() > http.deadline:
+                    raise BudgetExceeded(f"time budget for this call used while downloading {url}")
+            return r.status_code, b"".join(chunks), {k.lower(): v for k, v in r.headers.items()}
+    return get
 
 
 # --- GFS ------------------------------------------------------------------------------------
@@ -261,6 +308,7 @@ class RunResult:
     messages: list[dict] = field(default_factory=list)
     cells: list[dict] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+    new: int = 0  # messages downloaded in this attempt (the rest came from earlier attempts)
 
 
 def _messages(source: str, http: Http, run: datetime, step: int) -> list[Message]:
@@ -274,33 +322,120 @@ def _messages(source: str, http: Http, run: datetime, step: int) -> list[Message
     return parse_ecmwf_index(idx.decode(), ecmwf_file(run, step, "grib2"), step)
 
 
-def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = STEPS) -> RunResult:
+class Incomplete(SourceError):
+    """A run could not be completed in this attempt. ``new`` = messages newly obtained in THIS attempt
+    (cached ones and invalidated ones do not count)."""
+
+    def __init__(self, msg: str, new: int = 0):
+        super().__init__(msg)
+        self.new = new
+
+
+CACHE_VERSION = "partial/2"  # bump when the decoder or the message semantics change
+
+
+def cache_config(source: str) -> str:
+    """Identity of everything a cached decoded value depends on besides the object bytes: format
+    version, source and the exact point coordinates the decoder reads (QA W82-1)."""
+    pts = ";".join(f"{p.id}:{p.lat:.6f},{p.lon:.6f}" for p in POINTS)
+    return hashlib.sha256(f"{CACHE_VERSION}|{source}|{pts}".encode()).hexdigest()
+
+
+def _key(m: Message) -> str:
+    return f"{m.url}#{m.offset}+{m.length}|{m.key}|{list(m.period) if m.period else None}|{m.step}"
+
+
+def _validator(hdrs: dict) -> str | None:
+    return hdrs.get("etag") or None  # S3 object version; no ETag = not cacheable (fail closed)
+
+
+def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = STEPS, cache: dict | None = None,
+              objects: dict | None = None, deadline: float | None = None,
+              monotonic: Callable[[], float] = time.monotonic) -> RunResult:
+    """All needed messages of one run.
+
+    ``cache`` holds messages decoded in an EARLIER attempt (key: URL, byte range, field, period and
+    step from the CURRENT index); ``objects`` maps each GRIB URL to the S3 ETag those messages were
+    read from. Before a cached message of a URL is reused, the URL's current ETag is checked; if it
+    differs (republished) every cached message of that URL is discarded. New range requests carry
+    If-Match with the URL's ETag, so an object overwritten during the attempt answers 412 and the
+    URL's messages are discarded instead of mixing versions (QA W82-1). A range response without an
+    ETag refuses the run: the coherence of an unversioned multi-range object cannot be shown (W82-1
+    residual). Any failure or the deadline raises Incomplete with the cache updated; ``new`` counts
+    only messages obtained in this attempt that are still valid after invalidations (W82-2)."""
+    cache = {} if cache is None else cache
+    objects = {} if objects is None else objects
     raw: dict = {}
     acc: dict[int, dict] = {}
     log, cells, published = [], None, None
-    for step in steps:
-        for m in _messages(source, http, run, step):
-            body, hdrs = http.fetch(m.url, (m.offset, m.offset + m.length - 1))
-            lm = _http_date(hdrs.get("last-modified", ""))
-            if lm is not None and (published is None or lm > published):
-                published = lm
-            values = decode_points(body)
-            if cells is None:
-                cells = [dict(point=p.id, grid_latitude=la, grid_longitude=lo) for p, (_v, la, lo) in zip(POINTS, values)]
-            for i, (v, _la, _lo) in enumerate(values):
-                if m.period:
-                    acc.setdefault(i, {})[m.period] = v
-                else:
-                    raw[(m.key, step, i)] = v
-            log.append(dict(field=m.key, step=step, period=list(m.period) if m.period else None, url=m.url,
-                            offset=m.offset, length=m.length, sha256=hashlib.sha256(body).hexdigest(),
-                            last_modified=lm.isoformat() if lm else None))
+    checked: set[str] = set()
+    new_keys: set[str] = set()  # messages obtained in THIS attempt and still valid (W82-2 residual)
+
+    def drop(url: str) -> None:
+        for k in [k for k, v in cache.items() if v["log"]["url"] == url]:
+            del cache[k]
+            new_keys.discard(k)
+        objects.pop(url, None)
+
+    try:
+        for step in steps:
+            for m in _messages(source, http, run, step):
+                k = _key(m)
+                if m.url not in checked:
+                    checked.add(m.url)
+                    if any(v["log"]["url"] == m.url for v in cache.values()):
+                        _b, hdrs = http.fetch(m.url, (0, 0))
+                        if objects.get(m.url) is None or _validator(hdrs) != objects.get(m.url):
+                            drop(m.url)  # republished (or unverifiable): never reuse old bytes
+                hit = cache.get(k)
+                if hit is None or hit.get("validator") is None or hit["validator"] != objects.get(m.url):
+                    if deadline is not None and monotonic() > deadline:
+                        raise BudgetExceeded("time budget for this attempt used")
+                    known = objects.get(m.url)
+                    try:
+                        body, hdrs = http.fetch(m.url, (m.offset, m.offset + m.length - 1),
+                                                {"If-Match": known} if known else None)
+                    except VersionChanged:
+                        drop(m.url)
+                        raise
+                    v = _validator(hdrs)
+                    if v is None:  # no object version: coherence of a multi-range object is unprovable
+                        drop(m.url)
+                        raise SourceError(f"no ETag for {m.url}: object version unverifiable, run refused")
+                    if known is not None and v != known:  # a server that ignored If-Match
+                        drop(m.url)
+                        raise VersionChanged(f"object changed since it was first read: {m.url}")
+                    objects[m.url] = v
+                    lm = _http_date(hdrs.get("last-modified", ""))
+                    hit = cache[k] = dict(validator=v, values=[list(x) for x in decode_points(body)], log=dict(
+                        field=m.key, step=step, period=list(m.period) if m.period else None, url=m.url,
+                        offset=m.offset, length=m.length, sha256=hashlib.sha256(body).hexdigest(),
+                        last_modified=lm.isoformat() if lm else None, etag=v))
+                    new_keys.add(k)
+                lm = datetime.fromisoformat(hit["log"]["last_modified"]) if hit["log"]["last_modified"] else None
+                if lm is not None and (published is None or lm > published):
+                    published = lm
+                values = [tuple(x) for x in hit["values"]]
+                if cells is None:
+                    cells = [dict(point=p.id, grid_latitude=la, grid_longitude=lo)
+                             for p, (_v, la, lo) in zip(POINTS, values)]
+                for i, (val, _la, _lo) in enumerate(values):
+                    if m.period:
+                        acc.setdefault(i, {})[m.period] = val
+                    else:
+                        raw[(m.key, step, i)] = val
+                log.append(hit["log"])
+    except SourceError as exc:
+        kept = sum(1 for v in cache.values() if v.get("validator"))
+        n = len(new_keys & set(cache))
+        raise Incomplete(f"{exc} ({n} new valid this attempt, {kept} cacheable messages kept)", new=n) from exc
     if not log:
         raise SourceError(f"{source}: no messages found for {run:%Y-%m-%d %HZ}")
     flags: list = []
     frame = normalise(source, raw, acc, run, list(steps), flags)
     res = RunResult(source, run, frame, published.isoformat() if published else "", log, cells or [])
     res.flags = flags
+    res.new = len(new_keys)
     return res
 
 
@@ -323,6 +458,8 @@ def latest_complete_run(source: str, http: Http, now: datetime, steps: tuple[int
         try:
             http.fetch(url, (0, 0))
             return run
+        except BudgetExceeded:
+            raise
         except SourceError:
             continue
     return None
@@ -341,6 +478,8 @@ def _complete(source: str, run: datetime, http: Http, steps: tuple[int, ...]) ->
     try:
         http.fetch(url, (0, 0))
         return True
+    except BudgetExceeded:  # out of time is not "not published": the call stops (W82-3)
+        raise
     except SourceError:
         return False
 
@@ -372,17 +511,42 @@ def missing_runs(source: str, http: Http, now: datetime, stored: set[str],
     return newest, out
 
 
+ATTEMPT_BUDGET_S = 9 * 60  # per source and call, discovery included: 2 x (9 min + one 60 s request) + pilot + push < 30 min job
+
+
 def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int, ...] = STEPS,
-            clock: Callable[[], datetime] | None = None) -> dict:
+            clock: Callable[[], datetime] | None = None, budget_s: float | None = ATTEMPT_BUDGET_S,
+            monotonic: Callable[[], float] = time.monotonic) -> dict:
     """Store the newest fully published run of ``source`` once if it is missing, plus at most
     MAX_HISTORICAL_PER_CALL older complete runs that a skipped schedule missed; nothing if all are
     stored. A run is marked ``backfilled`` exactly when it is older than the newest complete run.
 
     ``retrieved`` (the as-of availability time) is taken from ``clock`` AFTER the last byte of each
     run was downloaded and validated, not at the job start, so a backfilled run is available only
-    from its real retrieval time (no look-ahead); ``started`` records the attempt start."""
+    from its real retrieval time (no look-ahead); ``started`` records the attempt start.
+
+    Resume (05.12.2026): S3 throttling made single messages fail after all retries, and the whole
+    ~150 MB run was then discarded and started over every hour (ECMWF missed 04.12 00/06/12Z). Now
+    the decoded point values of every message already obtained are kept in partial/<run>.json
+    (a few kB; no GRIB bytes; committed to the PUBLIC forecast-data branch like the runs), bound to
+    the S3 ETag of the object they came from, and the next call fetches only the rest; a republished
+    object invalidates its cached messages (fetch_run). A run enters the manifest only when complete,
+    and its ``retrieved`` is the time the LAST message arrived, so a resumed run is never available
+    earlier than it really was. An attempt that obtained and kept new messages reports "partial";
+    an attempt with no new kept message raises (a failure for source health, QA W82-2). The
+    ``budget_s`` deadline starts at entry and bounds discovery, indices, data and sleeps (W82-3).
+    Diagnosis of 04-05.12: retries ran out on random steps; the error now records the last status
+    or transport error, so the cause (throttling vs. other) is evidenced rather than assumed."""
     clock = clock or utcnow
     root = out / ROOT / source
+    deadline = monotonic() + budget_s if budget_s else None
+    http.deadline, http.monotonic = deadline, monotonic  # bounds discovery, indices, data and sleeps (W82-3)
+    for old in (root / "partial").glob("*.json") if (root / "partial").exists() else []:
+        try:  # progress of runs that left the backfill window can never complete: drop it
+            if datetime.strptime(old.stem, "%Y%m%dT%H%MZ").replace(tzinfo=UTC) < now - timedelta(hours=6 * BACKFILL_CYCLES):
+                old.unlink()
+        except ValueError:
+            continue
     manifest_path = root / "manifest.json"
     manifest = _load(manifest_path)
     stored = {r["run"] for r in manifest.get("runs", [])}
@@ -394,8 +558,32 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
         return {"source": source, "result": "unchanged" if stored else "no_complete_run"}
     done = []
     for run in todo:
-        res = fetch_run(source, run, http, steps)
-        retrieved = clock()
+        part_path = root / "partial" / f"{run:%Y%m%dT%H%MZ}.json"
+        part = _load(part_path)
+        if part.get("config") != cache_config(source):  # other decoder/points/format: start clean
+            part = {"run": run.isoformat(), "first_started": now.isoformat(), "attempts": 0,
+                    "config": cache_config(source), "objects": {}, "messages": {}}
+        part["attempts"] += 1
+        try:
+            res = fetch_run(source, run, http, steps, cache=part["messages"], objects=part["objects"],
+                            deadline=deadline, monotonic=monotonic)
+        except Incomplete as exc:
+            part["messages"] = {k: v for k, v in part["messages"].items() if v.get("validator")}
+            part["last_error"] = str(exc)[:300]
+            if part["messages"]:
+                part_path.parent.mkdir(parents=True, exist_ok=True)
+                part_path.write_text(json.dumps(part) + "\n")  # resumable progress (decoded points only)
+            else:
+                part_path.unlink(missing_ok=True)
+            if exc.new == 0 or not part["messages"]:  # nothing new and kept in THIS attempt: a failure (W82-2)
+                raise SourceError(f"no progress this attempt: {part['last_error']}") from exc
+            if done:
+                break  # the newest run is stored; the historical one resumes next time
+            return {"source": source, "result": "partial", "run": run.isoformat(), "attempts": part["attempts"],
+                    "new_messages": exc.new, "messages_kept": len(part["messages"]), "error": part["last_error"],
+                    "bytes": http.bytes, "requests": http.requests}
+        reused = len(res.messages) - res.new  # messages taken from earlier attempts, still version-valid
+        retrieved = clock()  # after the LAST message of the run: the run is available only from now
         root.mkdir(parents=True, exist_ok=True)
         (root / "runs").mkdir(exist_ok=True)
         csv = res.frame.to_csv(index=False).encode()
@@ -411,10 +599,12 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
                      evidence=f"runs/{ev_name}", evidence_sha256=hashlib.sha256(evidence).hexdigest(),
                      steps=list(steps), cells=res.cells, messages=len(res.messages), flags=res.flags,
                      values=int(len(res.frame)), bytes=http.bytes, requests=http.requests,
-                     backfilled=run < newest)  # historical: older than the newest complete run
+                     backfilled=run < newest,  # historical: older than the newest complete run
+                     attempts=part["attempts"], resumed_messages=reused, first_started=part["first_started"])
         runs = [r for r in _load(manifest_path).get("runs", []) if r["run"] != entry["run"]] + [entry]
         manifest_path.write_text(json.dumps({"source": source, "runs": sorted(runs, key=lambda r: r["run"])},
                                             indent=1) + "\n")  # written per run: a later failure keeps it
+        part_path.unlink(missing_ok=True)
         done.append(entry)
     first = done[0]
     return {"source": source, "result": "stored", "run": first["run"], "values": first["values"],

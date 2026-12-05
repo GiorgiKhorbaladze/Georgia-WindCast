@@ -118,15 +118,19 @@ class FakeS3:
             self.files[ws.ecmwf_file(RUN, step, "index")] = "\n".join(index).encode()
         self.requests = 0
 
+    etag = '"v1"'  # S3 object version of every file (changed by tests that republish)
+
     def get(self, url, headers):
         self.requests += 1
         if url not in self.files:
             return 404, b"", {}
         body = self.files[url]
+        if headers.get("If-Match") and headers["If-Match"] != self.etag:
+            return 412, b"", {}
         if "Range" in headers:
             a, b = (int(x) for x in headers["Range"].split("=")[1].split("-"))
-            return 206, body[a:b + 1], {"last-modified": "Fri, 20 Nov 2026 19:34:01 GMT"}
-        return 200, body, {}
+            return 206, body[a:b + 1], {"last-modified": "Fri, 20 Nov 2026 19:34:01 GMT", "etag": self.etag}
+        return 200, body, {"etag": self.etag}
 
 
 def test_collect_stores_canonical_table_once_with_provenance(tmp_path):
@@ -533,10 +537,10 @@ def test_w78_2_retry_after_partial_failure_keeps_the_stored_run_and_recovers_the
     s3 = MultiRunS3(steps, [a, gap, newest])
     real = ws.fetch_run
 
-    def flaky(source, run, http, steps):
+    def flaky(source, run, http, steps, **kw):
         if run == gap:
             raise ws.SourceError("gave up after retries")
-        return real(source, run, http, steps)
+        return real(source, run, http, steps, **kw)
 
     monkeypatch.setattr(ws, "fetch_run", flaky)
     now = newest + timedelta(hours=8)
@@ -549,3 +553,332 @@ def test_w78_2_retry_after_partial_failure_keeps_the_stored_run_and_recovers_the
     m = _entries(tmp_path)
     assert res["backfilled"] == [gap.isoformat()] and m[gap.isoformat()]["backfilled"] is True
     assert m[newest.isoformat()]["backfilled"] is False and m[gap.isoformat()]["retrieved"] > m[newest.isoformat()]["retrieved"]
+
+
+# --- Resume after S3 throttling (05.12.2026: ECMWF missed 04.12 00/06/12Z) ---------------------
+class Throttled(FakeS3):
+    """Answers 503 for every GRIB range request after ``ok`` successful ones (index files pass)."""
+
+    def __init__(self, steps, ok):
+        super().__init__(steps)
+        self.ok, self.ranges = ok, 0
+
+    def get(self, url, headers):
+        if "Range" in headers and url.endswith(".grib2") and headers["Range"] != "bytes=0-0":
+            self.ranges += 1
+            if self.ranges > self.ok:
+                self.requests += 1
+                return 503, b"", {}
+        return super().get(url, headers)
+
+
+def test_throttled_run_resumes_and_is_available_only_when_complete(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    first = Throttled(steps, ok=12)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(first.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert res["result"] == "partial" and res["messages_kept"] == 12 and res["new_messages"] == 12
+    assert ws.available_runs(tmp_path, "ecmwf") == []  # an incomplete run is never usable
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    assert part.exists() and part.stat().st_size < 50_000  # decoded points only, no GRIB bytes
+    later = now + timedelta(hours=1)
+    second = FakeS3(steps)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(second.get, sleep=lambda s: None), later, steps, clock=lambda: later)
+    assert res["result"] == "stored" and not part.exists()
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert entry["attempts"] == 2 and entry["resumed_messages"] == 12 and entry["retrieved"] == later.isoformat()
+    assert entry["first_started"] == now.isoformat()
+    n_msgs = 3 * (len(FakeS3.VALUES) + 1)
+    assert entry["messages"] == n_msgs
+    # identical table to an uninterrupted download
+    fresh = tmp_path / "fresh"
+    ws.collect(fresh, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), later, steps, clock=lambda: later)
+    a, b = ws.load_run(tmp_path, "ecmwf", RUN), ws.load_run(fresh, "ecmwf", RUN)
+    import pandas as pd
+
+    pd.testing.assert_frame_equal(a.sort_values(list(a.columns)).reset_index(drop=True),
+                                  b.sort_values(list(b.columns)).reset_index(drop=True))
+
+
+def test_no_progress_still_fails_visibly_and_stale_partials_are_dropped(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    with pytest.raises(ws.SourceError):
+        ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=0).get, sleep=lambda s: None), now, steps)
+    old = tmp_path / ws.ROOT / "ecmwf" / "partial" / "20261101T0000Z.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("{}")
+    ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert not old.exists()
+
+
+def test_time_budget_stops_cleanly_with_progress(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ticks = iter(range(10_000))
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps,
+                     clock=lambda: now, budget_s=5, monotonic=lambda: float(next(ticks)))
+    assert res["result"] == "partial" and 0 < res["messages_kept"] < 33 and "time budget" in res["error"]
+
+
+def test_transport_errors_are_retried_like_throttling():
+    import httpx
+
+    calls = []
+
+    def get(url, headers):
+        calls.append(url)
+        if len(calls) < 3:
+            raise httpx.ConnectError("reset")
+        return 200, b"ok", {}
+
+    assert ws.Http(get, sleep=lambda s: None).fetch("https://x/y")[0] == b"ok" and len(calls) == 3
+
+    def bug(url, headers):
+        raise KeyError("programming error")  # not a transport failure: surfaces at once
+
+    with pytest.raises(KeyError):
+        ws.Http(bug, sleep=lambda s: None).fetch("https://x/y")
+
+
+# --- QA W82 (05.12.2026) counterexamples -------------------------------------------------------
+class Republish(FakeS3):
+    """Version B: same URLs and byte layout, different values and ETag."""
+
+    def __init__(self, steps, values, etag):
+        self.VALUES = {**FakeS3.VALUES, **values}
+        super().__init__(steps)
+        self.etag = etag
+
+
+def _table(out):
+    df = ws.load_run(out, "ecmwf", RUN)
+    return df.sort_values(list(df.columns)).reset_index(drop=True)
+
+
+def test_w82_1_republished_object_never_mixes_versions(tmp_path):
+    import pandas as pd
+
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    assert res["result"] == "partial"
+    b = Republish(steps, {"10u": 1.0, "2t": 290.15}, '"v2"')  # same URLs/ranges, new bytes and ETag
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(b.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert res["result"] == "stored" and entry["resumed_messages"] == 0  # all of version A discarded
+    clean = tmp_path / "clean"
+    ws.collect(clean, "ecmwf", ws.Http(Republish(steps, {"10u": 1.0, "2t": 290.15}, '"v2"').get,
+                                       sleep=lambda s: None), now, steps, clock=lambda: now)
+    pd.testing.assert_frame_equal(_table(tmp_path), _table(clean))  # exactly version B
+    assert {m["etag"] for m in json.loads(gzip_read(tmp_path / ws.ROOT / "ecmwf" / entry["evidence"]))} == {'"v2"'}
+
+
+def gzip_read(path):
+    import gzip as _gz
+
+    return _gz.decompress(path.read_bytes()).decode()
+
+
+def test_w82_1_overwrite_during_the_attempt_fails_closed(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+
+    class Overwrite(FakeS3):
+        def get(self, url, headers):
+            if "Range" in headers and url.endswith(".grib2") and headers["Range"] != "bytes=0-0":
+                self.n = getattr(self, "n", 0) + 1
+                if self.n == 15:
+                    self.etag = '"v2"'  # provider overwrites the object mid-run
+            return super().get(url, headers)
+
+    s3 = Overwrite(steps)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert res["result"] == "partial" and "changed" in res["error"]
+    assert ws.available_runs(tmp_path, "ecmwf") == []  # nothing mixed was published
+    part = json.loads((tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json").read_text())
+    assert all(v["validator"] == '"v1"' for v in part["messages"].values())
+    changed_url = ws.ecmwf_file(RUN, 3, "grib2")  # the 15th range lies in the 3 h file
+    assert not any(v["log"]["url"] == changed_url for v in part["messages"].values())
+
+
+def test_w82_1_objects_without_validator_are_not_cached(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+
+    class NoTag(Throttled):
+        def get(self, url, headers):
+            st, body, h = super().get(url, headers)
+            return st, body, {k: v for k, v in h.items() if k != "etag"}
+
+    with pytest.raises(ws.SourceError):  # nothing could be kept: a failure, not a partial
+        ws.collect(tmp_path, "ecmwf", ws.Http(NoTag(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    assert not (tmp_path / ws.ROOT / "ecmwf" / "partial").exists() or \
+        not list((tmp_path / ws.ROOT / "ecmwf" / "partial").glob("*.json"))
+
+
+def test_w82_1_changed_index_semantics_are_not_reused(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    s3 = FakeS3(steps)
+    for st in steps:  # same bytes and ETag, but the index now labels the first two messages swapped
+        idx = s3.files[ws.ecmwf_file(RUN, st, "index")].decode().split("\n")
+        a, b = json.loads(idx[0]), json.loads(idx[1])
+        a["param"], b["param"] = b["param"], a["param"]
+        idx[0], idx[1] = json.dumps(a), json.dumps(b)
+        s3.files[ws.ecmwf_file(RUN, st, "index")] = "\n".join(idx).encode()
+    ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert entry["resumed_messages"] == 12 - 3  # relabelled: 2 cached in the 0 h file, 1 in the 3 h file
+
+
+def test_w82_2_cached_but_no_new_progress_is_a_failure(tmp_path):
+    from forecasting import run as frun
+
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    kept = json.loads(part.read_text())["messages"]
+    with pytest.raises(ws.SourceError, match="no progress"):
+        ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=0).get, sleep=lambda s: None),
+                   now + timedelta(hours=1), steps)
+    assert json.loads(part.read_text())["messages"] == kept and json.loads(part.read_text())["attempts"] == 2
+    h1 = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "failed", "error": "x"}], now)
+    h2 = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "failed", "error": "x"}], now)
+    assert h2["sources"]["ecmwf"]["consecutive_failures"] == h1["sources"]["ecmwf"]["consecutive_failures"] + 1
+    assert "last_success" not in h2["sources"]["ecmwf"] and "every source failed in this attempt" in h2["alert"]
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def test_w82_3_budget_bounds_discovery_retries_and_sleeps(tmp_path):
+    steps = (0, 3, 6)
+    clock = Clock()
+
+    def slow503(url, headers):  # every request takes 60 s and is throttled
+        clock.t += 60
+        return 503, b"", {}
+
+    http = ws.Http(slow503, sleep=clock.sleep)
+    with pytest.raises(ws.BudgetExceeded):
+        ws.collect(tmp_path, "ecmwf", http, RUN + timedelta(hours=8), steps, budget_s=300, monotonic=clock.now)
+    assert clock.t <= 300 + 60  # at most one request past the budget, discovery included
+
+
+def test_w82_3_budget_exit_keeps_progress(tmp_path):
+    steps = (0, 3, 6)
+    clock = Clock()
+    s3 = FakeS3(steps)
+
+    def timed(url, headers):
+        clock.t += 10
+        return s3.get(url, headers)
+
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(timed, sleep=clock.sleep), RUN + timedelta(hours=8), steps,
+                     budget_s=200, monotonic=clock.now)
+    assert res["result"] == "partial" and res["new_messages"] > 0 and clock.t <= 200 + 10
+    assert (tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json").exists()
+
+
+def test_stale_partial_cleanup_runs_even_when_nothing_is_due(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    old = tmp_path / ws.ROOT / "ecmwf" / "partial" / "20261101T0000Z.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("{}")
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps)
+    assert res["result"] == "unchanged" and not old.exists()
+
+
+# --- QA W82 residuals (05.12.2026, second review) ----------------------------------------------
+def test_w82_1_missing_etag_in_a_successful_attempt_refuses_the_run(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+
+    class Unversioned(FakeS3):  # every range succeeds, no ETag, object replaced between ranges
+        def get(self, url, headers):
+            st, body, h = super().get(url, headers)
+            if "Range" in headers and url.endswith(".grib2") and headers["Range"] != "bytes=0-0":
+                self.n = getattr(self, "n", 0) + 1
+                if self.n == 2:
+                    self.VALUES = {**self.VALUES, "10v": 99.0}
+            return st, body, {k: v for k, v in h.items() if k != "etag"}
+
+    with pytest.raises(ws.SourceError, match="no progress|ETag"):
+        ws.collect(tmp_path, "ecmwf", ws.Http(Unversioned(steps).get, sleep=lambda s: None), now, steps,
+                   clock=lambda: now)
+    assert ws.available_runs(tmp_path, "ecmwf") == []  # nothing accepted from an unversioned object
+
+
+class SecondFileChanges(FakeS3):
+    """The 3 h file changes after its first range: by 412 (If-Match honoured), by a new ETag that
+    ignores If-Match, or by losing its ETag."""
+
+    def __init__(self, steps, mode):
+        super().__init__(steps)
+        self.mode, self.n = mode, 0
+
+    def get(self, url, headers):
+        target = url == ws.ecmwf_file(RUN, 3, "grib2") and "Range" in headers and headers["Range"] != "bytes=0-0"
+        if target:
+            self.n += 1
+            if self.n >= 2:
+                if self.mode == "412":
+                    return 412, b"", {}
+                st, body, h = super().get(url, {k: v for k, v in headers.items() if k != "If-Match"})
+                if self.mode == "new-etag":
+                    return st, body, {**h, "etag": '"v9"'}
+                return st, body, {k: v for k, v in h.items() if k != "etag"}
+        return super().get(url, headers)
+
+
+@pytest.mark.parametrize("mode", ["412", "new-etag", "no-etag"])
+def test_w82_2_invalidated_new_messages_are_not_progress(tmp_path, mode):
+    from forecasting import run as frun
+
+    steps = (0, 3)
+    now = RUN + timedelta(hours=8)
+    first = ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=11).get, sleep=lambda s: None), now, steps)
+    assert first["result"] == "partial" and first["messages_kept"] == 11  # the whole 0 h file (A)
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    before = json.loads(part.read_text())["messages"]
+    prev = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "stored"}], now)
+    with pytest.raises(ws.SourceError, match="no progress"):
+        ws.collect(tmp_path, "ecmwf", ws.Http(SecondFileChanges(steps, mode).get, sleep=lambda s: None),
+                   now + timedelta(hours=1), steps)
+    assert json.loads(part.read_text())["messages"] == before  # A kept, the invalidated B entry gone
+    h = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "failed", "error": "no progress"}],
+                           now + timedelta(hours=1))
+    assert h["sources"]["ecmwf"]["consecutive_failures"] == 1
+    assert h["sources"]["ecmwf"]["last_success"] == prev["sources"]["ecmwf"]["last_success"]
+
+
+def test_w82_3_slow_trickling_body_is_cut_at_the_total_deadline():
+    import httpx
+
+    clock = Clock()
+
+    def chunks():
+        for _ in range(100):
+            clock.t += 20  # each chunk arrives within any read timeout, but the total keeps growing
+            yield b"x" * 10
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(206, content=chunks()))
+    with httpx.Client(transport=transport) as client:
+        http = ws.Http(lambda u, h: (0, b"", {}), sleep=clock.sleep, deadline=100.0, monotonic=clock.now)
+        http.get = ws.stream_get(client, lambda: http)
+        with pytest.raises(ws.BudgetExceeded):
+            http.fetch("https://example.invalid/f.grib2", (0, 999))
+    assert clock.t <= 100 + 20  # at most one chunk wait past the deadline

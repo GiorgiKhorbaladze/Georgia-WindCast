@@ -5,7 +5,8 @@ name: Independent weather sources (GFS, ECMWF IFS)
 # Open Data (no API key, no cost), at the seven forecasting points, so forecasting does not depend
 # on a single provider and the sources can be compared. Hourly wake; each newly published run is
 # stored once (about 4 runs a day per source; roughly 150-250 MB of GRIB downloaded per new run,
-# only the needed fields via HTTP Range). Writes only the forecast-data branch. No publication.
+# only the needed fields via HTTP Range). Writes only the forecast-data branch, which is PUBLIC
+# (runs, evidence and resumable partial/ progress: decoded point values). No website publication.
 #
 # Trigger: GitHub's hourly cron alone ran only 11 of ~84 times on 27-30.11.2026 (skipped schedules),
 # so the job also starts after each GSE collection (that workflow is triggered externally about every
