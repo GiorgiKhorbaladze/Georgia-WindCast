@@ -154,7 +154,11 @@ step "Frontend outage: generic error, then recovery"
 "${DC[@]}" stop frontend
 body=$("${CURL[@]}" -w ' [%{http_code}]' "$H/history" || true)
 echo "$body"
-[[ $body == *"Service temporarily unavailable."*"[502]" ]] || fail "unexpected outage response"
+# Generic-error contract: the sanitized body and a 5xx gateway status. Caddy answers 502 when it dials
+# the stopped upstream and 503 when its active health check has already marked it down; which one
+# depends on timing (seen 503 under QEMU, 05.12.2026). Any other status or body still fails.
+[[ $body == *"Service temporarily unavailable."*"[502]" || $body == *"Service temporarily unavailable."*"[503]" ]] \
+  || fail "unexpected outage response"
 if ! "${DC[@]}" up -d --wait --wait-timeout 120 frontend; then dump_diagnostics; exit 1; fi
 wait_https /history 60 'GEORGIA WINDCAST' >/dev/null
 echo "recovered"
