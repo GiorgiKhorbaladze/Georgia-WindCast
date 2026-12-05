@@ -223,7 +223,29 @@ def test_weather_copies_stored_once_per_run_and_day(tmp_path):
     w.calls.clear()
     status, _ = collect_weather(tmp_path, w.client, RUN + timedelta(hours=2))
     assert status["forecast"] == "unchanged" and status["era5"] == "unchanged"
-    assert w.calls == ["/data/dwd_icon/static/meta.json"]  # only the run check
+    assert w.calls == ["/data/dwd_icon_global_native/static/meta.json"]  # only the run check
+
+
+def test_icon_meta_moved_path_regression(tmp_path):
+    """30.11.2026: Open-Meteo answers the old /data/dwd_icon/ meta path with 307 to
+    /data/dwd_icon_global_native/. Redirects are never followed, so the old path stopped every ICON
+    run from being stored (status 'failed: client_error'). The collector and the multi-point weather
+    request now ask the new path directly."""
+    from collector import collect_weather
+    from forecasting import weather_points
+
+    class Moved(Weather):
+        def handler(self, request):
+            if request.url.path == "/data/dwd_icon/static/meta.json":
+                self.calls.append(request.url.path)
+                return httpx.Response(307, headers={"location": "/data/dwd_icon_global_native/static/meta.json"})
+            return super().handler(request)
+
+    w = Moved()
+    status, code = collect_weather(tmp_path, w.client, RUN + timedelta(hours=1))
+    assert code == 0 and status["forecast"] == "updated"
+    assert "/data/dwd_icon/static/meta.json" not in w.calls
+    assert weather_points.meta_url().endswith("/data/dwd_icon_global_native/static/meta.json")
 
 
 def test_weather_run_change_and_rate_limit_keep_old_copy(tmp_path):

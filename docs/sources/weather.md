@@ -6,7 +6,7 @@ Issue: #4. Verified 2026-11-14. Every value is **model-derived wind (m/s)**. Non
 
 | Product | Provider / model | Heights | Use in WindCast | Provenance stored |
 | --- | --- | --- | --- | --- |
-| Forecast | Open-Meteo `/v1/forecast`, `models=icon_global` (DWD ICON, about 13 km) | 10, 80, 120, 180 m | 72 h forecast; past hours from the shortest-lead earlier run | model, **run initialisation time** (from `/data/dwd_icon/static/meta.json`), valid time, retrieval time, model grid point |
+| Forecast | Open-Meteo `/v1/forecast`, `models=icon_global` (DWD ICON, about 13 km) | 10, 80, 120, 180 m | 72 h forecast; past hours from the shortest-lead earlier run | model, **run initialisation time** (from `/data/dwd_icon_global_native/static/meta.json`; until 30.11.2026 `/data/dwd_icon/...`, which now redirects there), valid time, retrieval time, model grid point |
 | Reanalysis | Open-Meteo `/v1/archive`, `models=era5` (ECMWF ERA5, 0.25°) | 10, 100 m | Historical model context (latency about 5 days; recent hours are `null` and not stored) | model, valid time, retrieval time, grid point |
 
 - **200 m is not offered by any Open-Meteo product** and is reported as unsupported.
