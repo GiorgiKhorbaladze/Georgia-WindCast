@@ -533,10 +533,10 @@ def test_w78_2_retry_after_partial_failure_keeps_the_stored_run_and_recovers_the
     s3 = MultiRunS3(steps, [a, gap, newest])
     real = ws.fetch_run
 
-    def flaky(source, run, http, steps):
+    def flaky(source, run, http, steps, **kw):
         if run == gap:
             raise ws.SourceError("gave up after retries")
-        return real(source, run, http, steps)
+        return real(source, run, http, steps, **kw)
 
     monkeypatch.setattr(ws, "fetch_run", flaky)
     now = newest + timedelta(hours=8)
@@ -549,3 +549,89 @@ def test_w78_2_retry_after_partial_failure_keeps_the_stored_run_and_recovers_the
     m = _entries(tmp_path)
     assert res["backfilled"] == [gap.isoformat()] and m[gap.isoformat()]["backfilled"] is True
     assert m[newest.isoformat()]["backfilled"] is False and m[gap.isoformat()]["retrieved"] > m[newest.isoformat()]["retrieved"]
+
+
+# --- Resume after S3 throttling (05.12.2026: ECMWF missed 04.12 00/06/12Z) ---------------------
+class Throttled(FakeS3):
+    """Answers 503 for every GRIB range request after ``ok`` successful ones (index files pass)."""
+
+    def __init__(self, steps, ok):
+        super().__init__(steps)
+        self.ok, self.ranges = ok, 0
+
+    def get(self, url, headers):
+        if "Range" in headers and url.endswith(".grib2") and headers["Range"] != "bytes=0-0":
+            self.ranges += 1
+            if self.ranges > self.ok:
+                self.requests += 1
+                return 503, b"", {}
+        return super().get(url, headers)
+
+
+def test_throttled_run_resumes_and_is_available_only_when_complete(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    first = Throttled(steps, ok=12)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(first.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert res["result"] == "partial" and res["messages_kept"] == 12  # progress kept, not a hard failure
+    assert ws.available_runs(tmp_path, "ecmwf") == []  # an incomplete run is never usable
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    assert part.exists() and part.stat().st_size < 50_000  # decoded points only, no GRIB bytes
+    later = now + timedelta(hours=1)
+    second = FakeS3(steps)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(second.get, sleep=lambda s: None), later, steps, clock=lambda: later)
+    assert res["result"] == "stored" and not part.exists()
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert entry["attempts"] == 2 and entry["resumed_messages"] == 12 and entry["retrieved"] == later.isoformat()
+    assert entry["first_started"] == now.isoformat()
+    n_msgs = 3 * (len(FakeS3.VALUES) + 1)
+    assert entry["messages"] == n_msgs
+    # identical table to an uninterrupted download
+    fresh = tmp_path / "fresh"
+    ws.collect(fresh, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), later, steps, clock=lambda: later)
+    a, b = ws.load_run(tmp_path, "ecmwf", RUN), ws.load_run(fresh, "ecmwf", RUN)
+    import pandas as pd
+
+    pd.testing.assert_frame_equal(a.sort_values(list(a.columns)).reset_index(drop=True),
+                                  b.sort_values(list(b.columns)).reset_index(drop=True))
+
+
+def test_no_progress_still_fails_visibly_and_stale_partials_are_dropped(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    with pytest.raises(ws.SourceError):
+        ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=0).get, sleep=lambda s: None), now, steps)
+    old = tmp_path / ws.ROOT / "ecmwf" / "partial" / "20261101T0000Z.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("{}")
+    ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert not old.exists()
+
+
+def test_time_budget_stops_cleanly_with_progress(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ticks = iter(range(10_000))
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps,
+                     clock=lambda: now, budget_s=5, monotonic=lambda: float(next(ticks)))
+    assert res["result"] == "partial" and 0 < res["messages_kept"] < 33 and "time budget" in res["error"]
+
+
+def test_transport_errors_are_retried_like_throttling():
+    import httpx
+
+    calls = []
+
+    def get(url, headers):
+        calls.append(url)
+        if len(calls) < 3:
+            raise httpx.ConnectError("reset")
+        return 200, b"ok", {}
+
+    assert ws.Http(get, sleep=lambda s: None).fetch("https://x/y")[0] == b"ok" and len(calls) == 3
+
+    def bug(url, headers):
+        raise KeyError("programming error")  # not a transport failure: surfaces at once
+
+    with pytest.raises(KeyError):
+        ws.Http(bug, sleep=lambda s: None).fetch("https://x/y")

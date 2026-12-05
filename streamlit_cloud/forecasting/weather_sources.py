@@ -68,7 +68,14 @@ class Http:
     def fetch(self, url: str, rng: tuple[int, int] | None = None) -> tuple[bytes, dict]:
         headers = {"Range": f"bytes={rng[0]}-{rng[1]}"} if rng else {}
         for attempt in range(8):
-            status, body, hdrs = self.get(url, headers)
+            try:
+                status, body, hdrs = self.get(url, headers)
+            except OSError as exc:  # connection reset/timeout (httpx errors are OSError subclasses or wrapped)
+                status, body, hdrs = 503, b"", {"x-error": type(exc).__name__}
+            except Exception as exc:  # noqa: BLE001 - any transport failure is retried like a 503
+                if type(exc).__module__.split(".")[0] not in ("httpx", "httpcore"):
+                    raise
+                status, body, hdrs = 503, b"", {"x-error": type(exc).__name__}
             self.requests += 1
             if status in (200, 206):
                 self.bytes += len(body)
@@ -274,27 +281,53 @@ def _messages(source: str, http: Http, run: datetime, step: int) -> list[Message
     return parse_ecmwf_index(idx.decode(), ecmwf_file(run, step, "grib2"), step)
 
 
-def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = STEPS) -> RunResult:
+class Incomplete(SourceError):
+    """A run could not be completed in this attempt; ``cache`` holds the messages already decoded."""
+
+
+def _key(m: Message) -> str:
+    return f"{m.url}#{m.offset}+{m.length}"
+
+
+def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = STEPS, cache: dict | None = None,
+              deadline: float | None = None, monotonic: Callable[[], float] = time.monotonic) -> RunResult:
+    """All needed messages of one run. ``cache`` (key -> decoded point values + evidence) carries
+    messages decoded in an EARLIER attempt of the same run, keyed by file URL, byte offset and length
+    from the current index; only the others are downloaded. Any failure or the ``deadline`` raises
+    Incomplete with the cache updated, so the next attempt resumes instead of starting over."""
+    cache = {} if cache is None else cache
     raw: dict = {}
     acc: dict[int, dict] = {}
     log, cells, published = [], None, None
-    for step in steps:
-        for m in _messages(source, http, run, step):
-            body, hdrs = http.fetch(m.url, (m.offset, m.offset + m.length - 1))
-            lm = _http_date(hdrs.get("last-modified", ""))
-            if lm is not None and (published is None or lm > published):
-                published = lm
-            values = decode_points(body)
-            if cells is None:
-                cells = [dict(point=p.id, grid_latitude=la, grid_longitude=lo) for p, (_v, la, lo) in zip(POINTS, values)]
-            for i, (v, _la, _lo) in enumerate(values):
-                if m.period:
-                    acc.setdefault(i, {})[m.period] = v
-                else:
-                    raw[(m.key, step, i)] = v
-            log.append(dict(field=m.key, step=step, period=list(m.period) if m.period else None, url=m.url,
-                            offset=m.offset, length=m.length, sha256=hashlib.sha256(body).hexdigest(),
-                            last_modified=lm.isoformat() if lm else None))
+    try:
+        for step in steps:
+            for m in _messages(source, http, run, step):
+                k = _key(m)
+                if k not in cache:
+                    if deadline is not None and monotonic() > deadline:
+                        raise SourceError("time budget for this attempt used")
+                    body, hdrs = http.fetch(m.url, (m.offset, m.offset + m.length - 1))
+                    lm = _http_date(hdrs.get("last-modified", ""))
+                    cache[k] = dict(values=[list(v) for v in decode_points(body)], log=dict(
+                        field=m.key, step=step, period=list(m.period) if m.period else None, url=m.url,
+                        offset=m.offset, length=m.length, sha256=hashlib.sha256(body).hexdigest(),
+                        last_modified=lm.isoformat() if lm else None))
+                hit = cache[k]
+                lm = datetime.fromisoformat(hit["log"]["last_modified"]) if hit["log"]["last_modified"] else None
+                if lm is not None and (published is None or lm > published):
+                    published = lm
+                values = [tuple(v) for v in hit["values"]]
+                if cells is None:
+                    cells = [dict(point=p.id, grid_latitude=la, grid_longitude=lo)
+                             for p, (_v, la, lo) in zip(POINTS, values)]
+                for i, (v, _la, _lo) in enumerate(values):
+                    if m.period:
+                        acc.setdefault(i, {})[m.period] = v
+                    else:
+                        raw[(m.key, step, i)] = v
+                log.append(hit["log"])
+    except SourceError as exc:
+        raise Incomplete(f"{exc} ({len(cache)} messages kept for the next attempt)") from exc
     if not log:
         raise SourceError(f"{source}: no messages found for {run:%Y-%m-%d %HZ}")
     flags: list = []
@@ -372,15 +405,26 @@ def missing_runs(source: str, http: Http, now: datetime, stored: set[str],
     return newest, out
 
 
+ATTEMPT_BUDGET_S = 11 * 60  # per source and call: GFS + ECMWF + the pilot share one 30-minute job
+
+
 def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int, ...] = STEPS,
-            clock: Callable[[], datetime] | None = None) -> dict:
+            clock: Callable[[], datetime] | None = None, budget_s: float | None = ATTEMPT_BUDGET_S,
+            monotonic: Callable[[], float] = time.monotonic) -> dict:
     """Store the newest fully published run of ``source`` once if it is missing, plus at most
     MAX_HISTORICAL_PER_CALL older complete runs that a skipped schedule missed; nothing if all are
     stored. A run is marked ``backfilled`` exactly when it is older than the newest complete run.
 
     ``retrieved`` (the as-of availability time) is taken from ``clock`` AFTER the last byte of each
     run was downloaded and validated, not at the job start, so a backfilled run is available only
-    from its real retrieval time (no look-ahead); ``started`` records the attempt start."""
+    from its real retrieval time (no look-ahead); ``started`` records the attempt start.
+
+    Resume (05.12.2026): S3 throttling made single messages fail after all retries, and the whole
+    ~150 MB run was then discarded and started over every hour (ECMWF missed 04.12 00/06/12Z). Now
+    the decoded point values of every message already obtained are kept in partial/<run>.json
+    (a few kB; no GRIB bytes), and the next call fetches only the rest. A run enters the manifest
+    only when complete, and its ``retrieved`` is the time the LAST message arrived, so a resumed run
+    is never available earlier than it really was. A partial attempt is reported as "partial"."""
     clock = clock or utcnow
     root = out / ROOT / source
     manifest_path = root / "manifest.json"
@@ -392,10 +436,34 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
     todo = current + historical
     if not todo:
         return {"source": source, "result": "unchanged" if stored else "no_complete_run"}
+    for old in (root / "partial").glob("*.json") if (root / "partial").exists() else []:
+        try:  # progress of runs that left the backfill window can never complete: drop it
+            if datetime.strptime(old.stem, "%Y%m%dT%H%MZ").replace(tzinfo=UTC) < now - timedelta(hours=6 * BACKFILL_CYCLES):
+                old.unlink()
+        except ValueError:
+            continue
     done = []
+    deadline = monotonic() + budget_s if budget_s else None
     for run in todo:
-        res = fetch_run(source, run, http, steps)
-        retrieved = clock()
+        part_path = root / "partial" / f"{run:%Y%m%dT%H%MZ}.json"
+        part = _load(part_path) or {"run": run.isoformat(), "first_started": now.isoformat(), "attempts": 0,
+                                    "messages": {}}
+        part["attempts"] += 1
+        reused = len(part["messages"])
+        try:
+            res = fetch_run(source, run, http, steps, cache=part["messages"], deadline=deadline, monotonic=monotonic)
+        except Incomplete as exc:
+            if not part["messages"]:
+                raise
+            part["last_error"] = str(exc)[:300]
+            part_path.parent.mkdir(parents=True, exist_ok=True)
+            part_path.write_text(json.dumps(part) + "\n")  # resumable progress (decoded points only)
+            if done:
+                break  # the newest run is stored; the historical one resumes next time
+            return {"source": source, "result": "partial", "run": run.isoformat(), "attempts": part["attempts"],
+                    "messages_kept": len(part["messages"]), "error": part["last_error"],
+                    "bytes": http.bytes, "requests": http.requests}
+        retrieved = clock()  # after the LAST message of the run: the run is available only from now
         root.mkdir(parents=True, exist_ok=True)
         (root / "runs").mkdir(exist_ok=True)
         csv = res.frame.to_csv(index=False).encode()
@@ -411,10 +479,12 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
                      evidence=f"runs/{ev_name}", evidence_sha256=hashlib.sha256(evidence).hexdigest(),
                      steps=list(steps), cells=res.cells, messages=len(res.messages), flags=res.flags,
                      values=int(len(res.frame)), bytes=http.bytes, requests=http.requests,
-                     backfilled=run < newest)  # historical: older than the newest complete run
+                     backfilled=run < newest,  # historical: older than the newest complete run
+                     attempts=part["attempts"], resumed_messages=reused, first_started=part["first_started"])
         runs = [r for r in _load(manifest_path).get("runs", []) if r["run"] != entry["run"]] + [entry]
         manifest_path.write_text(json.dumps({"source": source, "runs": sorted(runs, key=lambda r: r["run"])},
                                             indent=1) + "\n")  # written per run: a later failure keeps it
+        part_path.unlink(missing_ok=True)
         done.append(entry)
     first = done[0]
     return {"source": source, "result": "stored", "run": first["run"], "values": first["values"],
