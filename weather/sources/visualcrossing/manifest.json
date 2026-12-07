@@ -80,6 +80,16 @@
    "values": 4032,
    "requests": 7,
    "url_template": "https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/timeline/0.00000%2C0.00000/next2days?unitGroup=metric&include=hours&elements=datetimeEpoch%2Ctemp%2Chumidity%2Cprecip%2Cpressure%2Ccloudcover%2Cwindspeed%2Cwinddir%2Cwindgust&key=REDACTED&contentType=json"
+  },
+  {
+   "run": "2026-12-07T00:00:00+00:00",
+   "started": "2026-12-07T00:31:05+00:00",
+   "retrieved": "2026-12-07T00:33:41+00:00",
+   "file": "runs/20261207T0000Z.csv.gz",
+   "sha256": "599ed4899bbd8b8e888dc5005166b862e195b0335dfdb6e8000cef76fd9961dc",
+   "values": 4032,
+   "requests": 7,
+   "url_template": "https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/timeline/0.00000%2C0.00000/next2days?unitGroup=metric&include=hours&elements=datetimeEpoch%2Ctemp%2Chumidity%2Cprecip%2Cpressure%2Ccloudcover%2Cwindspeed%2Cwinddir%2Cwindgust&key=REDACTED&contentType=json"
   }
  ],
  "attempts": [
@@ -151,8 +161,9 @@
    "started": "2026-12-07T00:31:04+00:00",
    "reserved": 7,
    "requests_used": 7,
-   "result": "reserved",
-   "run_id": "47722902991"
+   "result": "stored",
+   "run_id": "47722902991",
+   "reserved_requests": 7
   }
  ]
 }
