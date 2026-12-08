@@ -2947,6 +2947,86 @@
    "bytes": 216843052,
    "requests": 346,
    "backfilled": false
+  },
+  {
+   "run": "2026-12-08T06:00:00+00:00",
+   "started": "2026-12-08T10:46:30+00:00",
+   "retrieved": "2026-12-08T10:47:51+00:00",
+   "published": "2026-12-08T10:01:24+00:00",
+   "file": "runs/20261208T0600Z.csv.gz",
+   "sha256": "8952f9e7eb7b376cc86543fbcd4eeab6995d486dd7e29193909a2e8cfbe4fca8",
+   "evidence": "runs/20261208T0600Z.messages.json.gz",
+   "evidence_sha256": "75bd75015d89b6441a8385b2b725c22270873d145932ace657c42ae9d779f49b",
+   "steps": [
+    0,
+    3,
+    6,
+    9,
+    12,
+    15,
+    18,
+    21,
+    24,
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45,
+    48,
+    51,
+    54,
+    57,
+    60,
+    63,
+    66,
+    69,
+    72
+   ],
+   "cells": [
+    {
+     "point": "batumi",
+     "grid_latitude": 41.75,
+     "grid_longitude": 41.75
+    },
+    {
+     "point": "poti",
+     "grid_latitude": 42.25,
+     "grid_longitude": 41.75
+    },
+    {
+     "point": "kutaisi",
+     "grid_latitude": 42.25,
+     "grid_longitude": 42.75
+    },
+    {
+     "point": "surami_pass",
+     "grid_latitude": 42.0,
+     "grid_longitude": 43.5
+    },
+    {
+     "point": "kartli_ruisi",
+     "grid_latitude": 42.0,
+     "grid_longitude": 44.0
+    },
+    {
+     "point": "zemo",
+     "grid_latitude": 42.0,
+     "grid_longitude": 44.25
+    },
+    {
+     "point": "tbilisi",
+     "grid_latitude": 41.75,
+     "grid_longitude": 44.75
+    }
+   ],
+   "messages": 295,
+   "flags": [],
+   "values": 1918,
+   "bytes": 214450038,
+   "requests": 346,
+   "backfilled": false
   }
  ]
 }
