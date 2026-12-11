@@ -76,9 +76,21 @@ def test_http_retries_slowdown_then_fails_cleanly():
 eccodes = pytest.importorskip("eccodes")
 
 
-def grib(value_fn):
-    """A real GRIB2 message (ecCodes sample, regular lat/lon over Georgia) with given values."""
+def meta(source, key, step, run=RUN, period=None):
+    """GRIB metadata that a real message of this field/step/run carries (ws.GRIB_IDENTITY)."""
+    d, c, n, tol, lev, st = ws.GRIB_IDENTITY[source][key]
+    start, end = period if period else (max(0, step - 1) if st == "max" else step, step)
+    return [("centre", ws.GRIB_CENTRE[source]), ("dataDate", int(f"{run:%Y%m%d}")), ("dataTime", int(f"{run:%H%M}")),
+            ("discipline", d), ("parameterCategory", c), ("parameterNumber", n), ("typeOfLevel", tol),
+            ("level", lev), ("stepType", st), ("startStep", start), ("endStep", end)]
+
+
+def grib(value_fn, keys=()):
+    """A real GRIB2 message (ecCodes sample, regular lat/lon over Georgia) with given values and
+    metadata ``keys`` (see meta)."""
     gid = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+    for k, v in keys:
+        eccodes.codes_set(gid, k, v)
     eccodes.codes_set_key_vals(gid, {"Ni": 21, "Nj": 13, "latitudeOfFirstGridPointInDegrees": 44.0,
                                      "longitudeOfFirstGridPointInDegrees": 40.0, "latitudeOfLastGridPointInDegrees": 41.0,
                                      "longitudeOfLastGridPointInDegrees": 45.0, "iDirectionIncrementInDegrees": 0.25,
@@ -105,17 +117,18 @@ class FakeS3:
     VALUES = {"msl": 101300.0, "sp": 92000.0, "2t": 283.15, "2d": 278.15, "10u": 3.0, "10v": 4.0,
               "100u": 6.0, "100v": 8.0, "10fg": 9.0, "tcc": 0.5}
 
-    def __init__(self, steps):
+    def __init__(self, steps, run=RUN):
         self.steps, self.files = steps, {}
         for step in steps:
             parts, index, off = [], [], 0
             for param, val in {**self.VALUES, "tp": 0.001 * step}.items():
-                b = grib(lambda la, lo, v=val: v)
+                key = ws.ECMWF_FIELDS[param]
+                b = grib(lambda la, lo, v=val: v, meta("ecmwf", key, step, run, (0, step) if key == "tp" else None))
                 index.append(json.dumps({"param": param, "levtype": "sfc", "_offset": off, "_length": len(b)}))
                 parts.append(b)
                 off += len(b)
-            self.files[ws.ecmwf_file(RUN, step, "grib2")] = b"".join(parts)
-            self.files[ws.ecmwf_file(RUN, step, "index")] = "\n".join(index).encode()
+            self.files[ws.ecmwf_file(run, step, "grib2")] = b"".join(parts)
+            self.files[ws.ecmwf_file(run, step, "index")] = "\n".join(index).encode()
         self.requests = 0
 
     etag = '"v1"'  # S3 object version of every file (changed by tests that republish)
@@ -324,13 +337,9 @@ class MultiRunS3(FakeS3):
     """The same fake files published for several runs (each run complete)."""
 
     def __init__(self, steps, runs):
-        super().__init__(steps)
-        base = dict(self.files)
-        self.files = {}
-        for run in runs:
-            for url, body in base.items():
-                self.files[url.replace(RUN.strftime("%Y%m%d/%Hz"), run.strftime("%Y%m%d/%Hz"))
-                                .replace(RUN.strftime("%Y%m%d%H%M%S"), run.strftime("%Y%m%d%H%M%S"))] = body
+        super().__init__(steps, runs[0])
+        for run in runs[1:]:  # each run's messages carry that run's own reference time
+            self.files.update(FakeS3(steps, run).files)
 
 
 def test_skipped_schedule_runs_are_backfilled_newest_first_with_real_retrieval_times(tmp_path):
@@ -717,20 +726,114 @@ def test_w82_1_objects_without_validator_are_not_cached(tmp_path):
         not list((tmp_path / ws.ROOT / "ecmwf" / "partial").glob("*.json"))
 
 
-def test_w82_1_changed_index_semantics_are_not_reused(tmp_path):
+def _swap_index_params(s3, steps, i=0, j=1):
+    """Same object bytes and ETag; the index now labels messages i and j with each other's param."""
+    for st in steps:
+        idx = s3.files[ws.ecmwf_file(RUN, st, "index")].decode().split("\n")
+        a, b = json.loads(idx[i]), json.loads(idx[j])
+        a["param"], b["param"] = b["param"], a["param"]
+        idx[i], idx[j] = json.dumps(a), json.dumps(b)
+        s3.files[ws.ecmwf_file(RUN, st, "index")] = "\n".join(idx).encode()
+
+
+def _cached_messages_match_their_bytes(out, s3):
+    """Every message kept in the partial cache decodes (from the served bytes) to what its label says."""
+    path = out / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    if not path.exists():
+        return True
+    for v in json.loads(path.read_text())["messages"].values():
+        lg = v["log"]
+        body = s3.files[lg["url"]][lg["offset"]:lg["offset"] + lg["length"]]
+        m = ws.Message(lg["field"], lg["url"], lg["offset"], lg["length"], lg["step"],
+                       tuple(lg["period"]) if lg["period"] else None)
+        ws.decode_points(body, m, "ecmwf", RUN)  # raises on any mismatch
+    return True
+
+
+def _assert_refused(out, res_or_exc, s3):
+    msg = res_or_exc["error"] if isinstance(res_or_exc, dict) else str(res_or_exc)
+    assert "GRIB/index mismatch" in msg
+    assert ws.available_runs(out, "ecmwf") == []  # nothing published from a mislabelled message
+    assert _cached_messages_match_their_bytes(out, s3)
+
+
+def _collect(out, s3, steps, now):
+    try:
+        return ws.collect(out, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    except ws.SourceError as exc:
+        return exc
+
+
+def test_w82_4_index_relabelling_with_unchanged_bytes_is_refused_even_on_resume(tmp_path):
+    """Adversarial index/object mismatch (owner re-review 11.12.2026): the ETag binds byte ranges to one
+    object version but says nothing about whether the separately fetched index describes it."""
     steps = (0, 3, 6)
     now = RUN + timedelta(hours=8)
     ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
     s3 = FakeS3(steps)
-    for st in steps:  # same bytes and ETag, but the index now labels the first two messages swapped
-        idx = s3.files[ws.ecmwf_file(RUN, st, "index")].decode().split("\n")
-        a, b = json.loads(idx[0]), json.loads(idx[1])
-        a["param"], b["param"] = b["param"], a["param"]
-        idx[0], idx[1] = json.dumps(a), json.dumps(b)
-        s3.files[ws.ecmwf_file(RUN, st, "index")] = "\n".join(idx).encode()
-    ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
-    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
-    assert entry["resumed_messages"] == 12 - 3  # relabelled: 2 cached in the 0 h file, 1 in the 3 h file
+    _swap_index_params(s3, steps)  # msl <-> sp: same units, plausible values, only GRIB metadata differs
+    _assert_refused(tmp_path, _collect(tmp_path, s3, steps, now), s3)
+    fresh = tmp_path / "fresh"  # and without any cache
+    _assert_refused(fresh, _collect(fresh, s3, steps, now), s3)
+
+
+@pytest.mark.parametrize("swap", [(2, 3), (4, 5), (6, 7), (8, 9)])  # 2t/2d, 10u/10v, 100u/100v, 10fg/tcc
+def test_w82_4_every_field_pair_relabelling_is_refused(tmp_path, swap):
+    steps = (0, 3, 6)
+    s3 = FakeS3(steps)
+    _swap_index_params(s3, steps, *swap)
+    _assert_refused(tmp_path, _collect(tmp_path, s3, steps, RUN + timedelta(hours=8)), s3)
+
+
+def test_w82_4_object_of_another_run_or_step_behind_a_valid_index_is_refused(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    other_run = FakeS3(steps, RUN - timedelta(hours=6))
+    s3 = FakeS3(steps)
+    for st in steps:  # identical byte layout, but the bytes are the previous run's
+        s3.files[ws.ecmwf_file(RUN, st, "grib2")] = other_run.files[ws.ecmwf_file(RUN - timedelta(hours=6), st, "grib2")]
+    _assert_refused(tmp_path / "run", _collect(tmp_path / "run", s3, steps, now), s3)
+    s3 = FakeS3(steps)
+    s3.files[ws.ecmwf_file(RUN, 3, "grib2")] = s3.files[ws.ecmwf_file(RUN, 6, "grib2")]  # step 6 behind step 3
+    _assert_refused(tmp_path / "step", _collect(tmp_path / "step", s3, steps, now), s3)
+
+
+@pytest.mark.parametrize("change,needle", [
+    (("centre", "kwbc"), "centre"),
+    (("level", 100), "field u10"),
+    (("stepType", "avg"), "field u10"),
+    (("dataTime", 0), "reference time"),
+    (("endStep", 9), "step"),
+])
+def test_w82_4_decode_checks_each_metadata_item(change, needle):
+    m = ws.Message("u10", "u", 0, 1, 3)
+    keys = [kv for kv in meta("ecmwf", "u10", 3) if kv[0] != change[0]] + [change]
+    keys.sort(key=lambda kv: [k for k, _ in meta("ecmwf", "u10", 3)].index(kv[0]))
+    with pytest.raises(ws.SourceError, match=needle):
+        ws.decode_points(grib(lambda la, lo: 3.0, keys), m, "ecmwf", RUN)
+    assert ws.decode_points(grib(lambda la, lo: 3.0, meta("ecmwf", "u10", 3)), m, "ecmwf", RUN)[0][0] == 3.0
+
+
+def test_w82_4_accumulation_period_must_match_the_index():
+    m = ws.Message("tp", "u", 0, 1, 6, (0, 6))
+    with pytest.raises(ws.SourceError, match="step"):
+        ws.decode_points(grib(lambda la, lo: 0.001, meta("ecmwf", "tp", 6, period=(3, 6))), m, "ecmwf", RUN)
+    ws.decode_points(grib(lambda la, lo: 0.001, meta("ecmwf", "tp", 6, period=(0, 6))), m, "ecmwf", RUN)
+
+
+def test_w82_4_grid_that_does_not_cover_the_points_is_refused():
+    gid = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+    eccodes.codes_set_key_vals(gid, {"Ni": 5, "Nj": 5, "latitudeOfFirstGridPointInDegrees": 10.0,
+                                     "longitudeOfFirstGridPointInDegrees": 0.0, "latitudeOfLastGridPointInDegrees": 9.0,
+                                     "longitudeOfLastGridPointInDegrees": 1.0, "iDirectionIncrementInDegrees": 0.25,
+                                     "jDirectionIncrementInDegrees": 0.25})
+    eccodes.codes_set_values(gid, [1.0] * 25)
+    body = eccodes.codes_get_message(gid)
+    eccodes.codes_release(gid)
+    with pytest.raises(ws.SourceError, match="not near"):
+        ws.decode_points(body)
+    with pytest.raises(ws.SourceError):  # truncated bytes are a source error, never an ecCodes crash
+        ws.decode_points(body[: len(body) // 2])
 
 
 def test_w82_2_cached_but_no_new_progress_is_a_failure(tmp_path):

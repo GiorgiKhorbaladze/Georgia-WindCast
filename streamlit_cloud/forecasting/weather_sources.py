@@ -192,16 +192,79 @@ def parse_ecmwf_index(text: str, url: str, step: int) -> list[Message]:
 
 
 # --- decoding and normalisation -------------------------------------------------------------
-def decode_points(grib: bytes) -> list[tuple[float, float, float]]:
-    """(value, grid_lat, grid_lon) at the grid point nearest to each of POINTS (ecCodes)."""
+# What each canonical field must be INSIDE the GRIB message, independent of the index that pointed
+# to it: (discipline, parameterCategory, parameterNumber, typeOfLevel, level, stepType), WMO GRIB2
+# codes as published on the two buckets (checked on the 11.12.2026 runs). The index is fetched
+# separately from the object, and ETag binding proves only that all byte ranges come from ONE
+# object version, not that the index describes that object; this table closes that gap.
+GRIB_IDENTITY = {
+    "gfs": {"msl": (0, 3, 1, "meanSea", 0, "instant"), "sp": (0, 3, 0, "surface", 0, "instant"),
+            "t2": (0, 0, 0, "heightAboveGround", 2, "instant"), "rh2": (0, 1, 1, "heightAboveGround", 2, "instant"),
+            "u10": (0, 2, 2, "heightAboveGround", 10, "instant"), "v10": (0, 2, 3, "heightAboveGround", 10, "instant"),
+            "u100": (0, 2, 2, "heightAboveGround", 100, "instant"),
+            "v100": (0, 2, 3, "heightAboveGround", 100, "instant"), "gust": (0, 2, 22, "surface", 0, "instant"),
+            "tp": (0, 1, 8, "surface", 0, "accum"), "tcc": (0, 6, 1, "atmosphere", 0, "instant")},
+    "ecmwf": {"msl": (0, 3, 0, "meanSea", 0, "instant"), "sp": (0, 3, 0, "surface", 0, "instant"),
+              "t2": (0, 0, 0, "heightAboveGround", 2, "instant"), "td2": (0, 0, 6, "heightAboveGround", 2, "instant"),
+              "u10": (0, 2, 2, "heightAboveGround", 10, "instant"),
+              "v10": (0, 2, 3, "heightAboveGround", 10, "instant"),
+              "u100": (0, 2, 2, "heightAboveGround", 100, "instant"),
+              "v100": (0, 2, 3, "heightAboveGround", 100, "instant"),
+              "gust": (0, 2, 22, "heightAboveGround", 10, "max"), "tp": (0, 1, 193, "surface", 0, "accum"),
+              "tcc": (0, 6, 192, "entireAtmosphere", 0, "instant")},
+}
+GRIB_CENTRE = {"gfs": "kwbc", "ecmwf": "ecmf"}
+_IDENTITY_KEYS = ("discipline", "parameterCategory", "parameterNumber", "typeOfLevel", "level", "stepType")
+
+
+def check_message(gid, source: str, m: Message, run: datetime) -> None:
+    """Refuse a GRIB message whose own metadata does not match what the index said it is: centre,
+    parameter, level, statistical type, reference time and forecast step / accumulation period."""
     import eccodes
 
-    gid = eccodes.codes_new_from_message(grib)
+    get = lambda k: eccodes.codes_get(gid, k)  # noqa: E731
+    want_id = GRIB_IDENTITY[source].get(m.key)
+    got_id = tuple(get(k) for k in _IDENTITY_KEYS)
+    start, end = (m.period if m.period else (None, m.step))
+    problems = []
+    if want_id is None or got_id != want_id:
+        problems.append(f"field {m.key}: expected {want_id}, got {got_id}")
+    if get("centre") != GRIB_CENTRE[source]:
+        problems.append(f"centre {get('centre')} != {GRIB_CENTRE[source]}")
+    if (get("dataDate"), get("dataTime")) != (int(f"{run:%Y%m%d}"), int(f"{run:%H%M}")):
+        problems.append(f"reference time {get('dataDate')} {get('dataTime'):04d} != run {run:%Y%m%d %H%M}")
+    if get("endStep") != end or (start is not None and get("startStep") != start):
+        problems.append(f"step {get('startStep')}-{get('endStep')} != expected {start}-{end}")
+    if problems:
+        raise SourceError(f"GRIB/index mismatch at {m.url}#{m.offset}+{m.length}: " + "; ".join(problems))
+
+
+def decode_points(grib: bytes, expect: Message | None = None, source: str | None = None,
+                  run: datetime | None = None) -> list[tuple[float, float, float]]:
+    """(value, grid_lat, grid_lon) at the grid point nearest to each of POINTS (ecCodes).
+
+    With ``expect`` (the index entry), ``source`` and ``run``, the message's own metadata is checked
+    against it first (check_message). The nearest grid point must lie within one 0.25 deg cell of
+    every point, so a regional or shifted grid is refused rather than read far away."""
+    import eccodes
+
     try:
+        gid = eccodes.codes_new_from_message(grib)
+    except eccodes.CodesInternalError as exc:  # corrupt or truncated bytes: a source error, never a crash
+        raise SourceError(f"undecodable GRIB message ({exc})") from exc
+    try:
+        if expect is not None:
+            check_message(gid, source, expect, run)
         out = []
         for p in POINTS:
-            near = eccodes.codes_grib_find_nearest(gid, p.lat, p.lon)[0]
-            out.append((float(near["value"]), float(near["lat"]), float(near["lon"])))
+            try:
+                near = eccodes.codes_grib_find_nearest(gid, p.lat, p.lon)[0]
+            except eccodes.CodesInternalError as exc:
+                raise SourceError(f"grid does not cover {p.id} ({exc}): not near the point") from exc
+            la, lo = float(near["lat"]), float(near["lon"])
+            if abs(la - p.lat) > 0.25 or abs((lo - p.lon + 180.0) % 360.0 - 180.0) > 0.25:
+                raise SourceError(f"nearest grid point {la},{lo} is not near {p.id} ({p.lat},{p.lon})")
+            out.append((float(near["value"]), la, lo))
         missing = eccodes.codes_get(gid, "missingValue") if eccodes.codes_is_defined(gid, "missingValue") else None
     finally:
         eccodes.codes_release(gid)
@@ -331,7 +394,7 @@ class Incomplete(SourceError):
         self.new = new
 
 
-CACHE_VERSION = "partial/2"  # bump when the decoder or the message semantics change
+CACHE_VERSION = "partial/3"  # bump when the decoder or the message semantics change (3: GRIB/index check)
 
 
 def cache_config(source: str) -> str:
@@ -407,7 +470,7 @@ def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = S
                         raise VersionChanged(f"object changed since it was first read: {m.url}")
                     objects[m.url] = v
                     lm = _http_date(hdrs.get("last-modified", ""))
-                    hit = cache[k] = dict(validator=v, values=[list(x) for x in decode_points(body)], log=dict(
+                    hit = cache[k] = dict(validator=v, values=[list(x) for x in decode_points(body, m, source, run)], log=dict(
                         field=m.key, step=step, period=list(m.period) if m.period else None, url=m.url,
                         offset=m.offset, length=m.length, sha256=hashlib.sha256(body).hexdigest(),
                         last_modified=lm.isoformat() if lm else None, etag=v))
