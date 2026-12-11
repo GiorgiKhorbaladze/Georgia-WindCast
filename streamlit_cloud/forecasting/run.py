@@ -38,6 +38,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -159,6 +160,45 @@ def cmd_evaluate(data_dir: Path, out: Path, now: datetime, force: bool = False) 
     return {"result": "evaluated", "live_cases": report["live"]["coverage"], "backtest": report["backtest"]["coverage"]}
 
 
+VC_BUDGET_S = 90  # all Visual Crossing requests of one call together (pilot, 7 small requests)
+
+
+def bounded_get(client, deadline: float, monotonic=None):
+    """GET for the Visual Crossing pilot with a TOTAL deadline across all its requests, checked
+    before each request and after every streamed chunk (httpx timeouts bound each wait only)."""
+    import time as _time
+
+    monotonic = monotonic or _time.monotonic
+
+    def get(url: str) -> tuple[int, bytes]:
+        if monotonic() > deadline:
+            raise TimeoutError("Visual Crossing time budget used")
+        with client.stream("GET", url) as r:
+            chunks = []
+            for chunk in r.iter_bytes():
+                chunks.append(chunk)
+                if monotonic() > deadline:
+                    raise TimeoutError("Visual Crossing time budget used while downloading")
+            return r.status_code, b"".join(chunks)
+    return get
+
+
+def cmd_verify_sources(out: Path, runs: int, every: int) -> list[dict]:
+    """Re-check the newest ``runs`` stored runs of each source against the provider (read-only)."""
+    import httpx
+
+    from forecasting import weather_sources as ws
+
+    reports = []
+    with httpx.Client(timeout=httpx.Timeout(60.0), follow_redirects=False) as client:
+        for source in ("gfs", "ecmwf"):
+            for r in ws.available_runs(out, source)[-runs:]:
+                http = ws.Http(lambda u, h: (0, b"", {}))
+                http.get = ws.stream_get(client, lambda http=http: http)
+                reports.append(ws.verify_stored(out, source, r.run_utc, http, every))
+    return reports
+
+
 def cmd_sources(out: Path, now: datetime) -> dict:
     """Each source independently: a failure of one never blocks the other."""
     import httpx
@@ -186,8 +226,7 @@ def cmd_sources(out: Path, now: datetime) -> dict:
             run_id = "unpushed"  # matches no reservation: no request is made
         try:  # the key comes from the environment only and is never printed or stored
             results.append(vc.collect(out, os.environ.get("VISUAL_CROSSING_API_KEY"),
-                                      lambda u: (lambda r: (r.status_code, r.content))(client.get(u)), now,
-                                      run_id=run_id))
+                                      bounded_get(client, time.monotonic() + VC_BUDGET_S), now, run_id=run_id))
         except Exception as exc:
             results.append({"source": "visualcrossing", "result": "failed", "error": type(exc).__name__})
     return {"result": "sources", "sources": results, "health": source_health(out, results, now)}
@@ -580,10 +619,12 @@ def cmd_weather(data_dir: Path, out: Path, now: datetime) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["issue", "backtest", "evaluate", "weather", "sources", "tournament", "vc-reserve",
-                                    "openstef", "day-ahead", "day-ahead-issue"])
+                                    "openstef", "day-ahead", "day-ahead-issue", "verify-sources"])
     ap.add_argument("--data-dir", type=Path)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--force", action="store_true", help="evaluate even if the last run is recent")
+    ap.add_argument("--runs", type=int, default=3, help="verify-sources: newest N stored runs per source")
+    ap.add_argument("--every", type=int, default=1, help="verify-sources: check every k-th message")
     a = ap.parse_args(argv)
     now = datetime.now(UTC).replace(microsecond=0)
     if a.cmd == "vc-reserve":
@@ -593,6 +634,9 @@ def main(argv: list[str] | None = None) -> int:
 
         print(json.dumps(vc.reserve(a.out_dir, os.environ.get("VISUAL_CROSSING_API_KEY"), now,
                                     os.environ.get("GITHUB_RUN_ID", "local"))))
+        return 0
+    if a.cmd == "verify-sources":  # read-only re-check of the stored archive; writes nothing
+        print(json.dumps(cmd_verify_sources(a.out_dir, a.runs, a.every)))
         return 0
     if a.cmd != "sources" and a.data_dir is None:
         ap.error("--data-dir is required")

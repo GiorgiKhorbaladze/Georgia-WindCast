@@ -142,7 +142,8 @@ class FakeS3:
             return 412, b"", {}
         if "Range" in headers:
             a, b = (int(x) for x in headers["Range"].split("=")[1].split("-"))
-            return 206, body[a:b + 1], {"last-modified": "Fri, 20 Nov 2026 19:34:01 GMT", "etag": self.etag}
+            return 206, body[a:b + 1], {"last-modified": "Fri, 20 Nov 2026 19:34:01 GMT", "etag": self.etag,
+                                        "content-range": f"bytes {a}-{min(b, len(body) - 1)}/{len(body)}"}
         return 200, body, {"etag": self.etag}
 
 
@@ -834,6 +835,204 @@ def test_w82_4_grid_that_does_not_cover_the_points_is_refused():
         ws.decode_points(body)
     with pytest.raises(ws.SourceError):  # truncated bytes are a source error, never an ecCodes crash
         ws.decode_points(body[: len(body) // 2])
+
+
+class BadRange(FakeS3):
+    """Serves GRIB range requests wrongly in one of several ways (index files and probes pass)."""
+
+    def __init__(self, steps, mode):
+        super().__init__(steps)
+        self.mode = mode
+
+    def get(self, url, headers):
+        st, body, h = super().get(url, headers)
+        if not (url.endswith(".grib2") and "Range" in headers and headers["Range"] != "bytes=0-0"):
+            return st, body, h
+        a, b = (int(x) for x in headers["Range"].split("=")[1].split("-"))
+        full = self.files[url]
+        if self.mode == "whole_object":  # Range ignored: 200 with the entire object
+            return 200, full, {k: v for k, v in h.items() if k != "content-range"}
+        if self.mode == "shifted":  # the server answers a different range of the right length
+            a2, b2 = a + 1, b + 1
+            return 206, full[a2:b2 + 1], {**h, "content-range": f"bytes {a2}-{b2}/{len(full)}"}
+        if self.mode == "short":  # truncated body, honest header
+            return 206, body[:-10], h
+        if self.mode == "two_messages":  # header lies: two messages in one range
+            nxt = full[a:b + 1 + (b - a + 1)]
+            return 206, nxt, {**h, "content-range": f"bytes {a}-{b}/{len(full)}"}
+        if self.mode == "no_content_range":
+            return 206, body, {k: v for k, v in h.items() if k != "content-range"}
+        raise AssertionError(self.mode)
+
+
+@pytest.mark.parametrize("mode", ["whole_object", "shifted", "short", "two_messages", "no_content_range"])
+def test_w82_4_inconsistent_range_responses_are_refused(tmp_path, mode):
+    steps = (0, 3, 6)
+    s3 = BadRange(steps, mode)
+    res = _collect(tmp_path, s3, steps, RUN + timedelta(hours=8))
+    msg = res["error"] if isinstance(res, dict) else str(res)
+    assert "bad range response" in msg
+    assert ws.available_runs(tmp_path, "ecmwf") == []
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    assert not part.exists() or not json.loads(part.read_text())["messages"]
+
+
+def test_w82_4_range_check_unit_cases():
+    body = grib(lambda la, lo: 1.0, meta("ecmwf", "u10", 0))
+    m = ws.Message("u10", "u", 100, len(body), 0)
+    ok = {"content-range": f"bytes 100-{99 + len(body)}/9999"}
+    ws.check_range(body, ok, m)
+    for bad_body, hdrs, needle in [
+        (body, {"content-range": f"bytes 101-{100 + len(body)}/9999"}, "content-range"),
+        (body, {}, "content-range"),
+        (body[:-1] + b"8", ok, "end marker"),
+        (b"XXXX" + body[4:], ok, "GRIB2"),
+        (body[:8] + (len(body) + 1).to_bytes(8, "big") + body[16:], ok, "total length"),
+    ]:
+        with pytest.raises(ws.SourceError, match=needle):
+            ws.check_range(bad_body, hdrs, m)
+
+
+# --- positive controls on REAL source data (recorded 11.12.2026 from AWS Open Data) ------------------
+LIVE_META = json.loads((FIX / "grib_meta_live_20261211.json").read_text())
+
+
+@pytest.mark.parametrize("source", ["gfs", "ecmwf"])
+def test_w82_4_real_metadata_of_every_selected_field_matches_the_identity_table(source):
+    rec = LIVE_META["sources"][source]
+    run = datetime.fromisoformat(rec["run"])
+    seen = set()
+    for r in rec["messages"]:
+        m = ws.Message(r["key"], "u", 0, 1, r["step"], tuple(r["period"]) if r["period"] else None)
+        ws.check_meta(r["meta"], source, m, run)  # the real message is accepted for its index label
+        seen.add(r["key"])
+        for other in set(ws.GRIB_IDENTITY[source]) - {r["key"]}:  # and refused under any other label
+            if ws.GRIB_IDENTITY[source][other] != ws.GRIB_IDENTITY[source][r["key"]]:
+                with pytest.raises(ws.SourceError, match="field"):
+                    ws.check_meta(r["meta"], source, ws.Message(other, "u", 0, 1, r["step"], m.period), run)
+        with pytest.raises(ws.SourceError, match="reference time"):
+            ws.check_meta(r["meta"], source, m, run - timedelta(hours=6))
+        with pytest.raises(ws.SourceError, match="centre"):
+            ws.check_meta(r["meta"], "ecmwf" if source == "gfs" else "gfs",
+                          ws.Message(r["key"] if r["key"] in ws.GRIB_IDENTITY["gfs"] and r["key"] in
+                                     ws.GRIB_IDENTITY["ecmwf"] else "t2", "u", 0, 1, r["step"], m.period), run)
+    assert seen == set(ws.GRIB_IDENTITY[source])  # every field the index selects was seen in real data
+    periods = {tuple(r["period"]) for r in rec["messages"] if r["period"]}
+    assert (6, 12) in periods if source == "gfs" else (0, 12) in periods  # real accumulation windows
+
+
+def test_w82_4_real_ecmwf_message_bytes_pass_range_and_metadata_checks():
+    info = json.loads((FIX / "ecmwf_20261211T06_0h_10fg.json").read_text())
+    body = (FIX / "ecmwf_20261211T06_0h_10fg.grib2").read_bytes()
+    row = info["index_line"]
+    m = ws.parse_ecmwf_index(json.dumps(row), info["url"], 0)[0]
+    assert (m.key, m.offset, m.length) == ("gust", 12405220, 224)
+    ws.check_range(body, {"content-range": info["content_range"]}, m)
+    run = datetime(2026, 12, 11, 6, tzinfo=UTC)
+    vals = ws.decode_points(body, m, "ecmwf", run)
+    assert len(vals) == len(POINTS) and all(math.isfinite(v) for v, _la, _lo in vals)
+    with pytest.raises(ws.SourceError, match="GRIB/index mismatch"):  # same real bytes, wrong label
+        ws.decode_points(body, ws.Message("u10", m.url, m.offset, m.length, 0), "ecmwf", run)
+
+
+def test_w82_4_partials_from_the_unvalidated_cache_format_are_never_reused(tmp_path, monkeypatch):
+    """A partial written by the previous decoder (partial/2, no GRIB/index check) must not bypass the
+    new checks: its config identity differs, so nothing of it is resumed."""
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    monkeypatch.setattr(ws, "CACHE_VERSION", "partial/2")
+    monkeypatch.setattr(ws, "check_meta", lambda *a, **k: None)  # the old decoder: no metadata check
+    ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    assert json.loads(part.read_text())["messages"]
+    monkeypatch.undo()
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps,
+                     clock=lambda: now)
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert res["result"] == "stored" and entry["resumed_messages"] == 0
+
+
+def test_w82_4_u_v_swap_reproduction_from_qa_is_refused(tmp_path):
+    """QA 11.12.2026 reproduction: only the 10u/10v index labels swapped, bytes and ETags stable.
+    Before the fix the run was stored with wind direction 233.13 instead of 216.87 degrees."""
+    steps = (0, 3, 6)
+    s3 = FakeS3(steps)
+    _swap_index_params(s3, steps, 4, 5)
+    res = _collect(tmp_path, s3, steps, RUN + timedelta(hours=8))
+    assert "field u10" in (res["error"] if isinstance(res, dict) else str(res)) or \
+        "field v10" in (res["error"] if isinstance(res, dict) else str(res))
+    assert ws.available_runs(tmp_path, "ecmwf") == []
+
+
+def test_w82_5_weather_job_step_limits_reserve_time_for_persistence():
+    import re
+
+    from forecasting import run as frun
+
+    text = (Path(__file__).resolve().parents[2] / ".github/workflows/weather-sources.yml").read_text(encoding="utf-8")
+    job_limit = int(re.search(r"^    timeout-minutes: (\d+)", text, re.M).group(1))
+    steps = re.split(r"^      - ", text.split("\n    steps:\n", 1)[1], flags=re.M)[1:]
+    limits = {st.splitlines()[0]: int(m.group(1)) if (m := re.search(r"^        timeout-minutes: (\d+)", st, re.M))
+              else None for st in steps}
+    assert job_limit == 30 and None not in limits.values() and sum(limits.values()) <= job_limit, limits
+    collect = next(v for k, v in limits.items() if k.startswith("name: Collect new runs"))
+    worst = 2 * (ws.ATTEMPT_BUDGET_S + 60) + frun.VC_BUDGET_S  # one 60 s read wait of overshoot per source
+    assert worst <= collect * 60
+    assert next(v for k, v in limits.items() if k.startswith("name: Commit and push")) >= 3
+
+
+def test_w82_5_visual_crossing_requests_share_one_total_deadline():
+    from forecasting import run as frun
+
+    t = [0.0]
+
+    class Resp:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def iter_bytes(self):
+            for _ in range(5):
+                t[0] += 30  # a slow trickle: each chunk within any per-read timeout
+                yield b"x"
+
+    class Client:
+        def stream(self, method, url):
+            return Resp()
+
+    get = frun.bounded_get(Client(), deadline=100.0, monotonic=lambda: t[0])
+    with pytest.raises(TimeoutError):
+        get("https://example.invalid/a")
+    with pytest.raises(TimeoutError):  # budget already used: no further request at all
+        get("https://example.invalid/b")
+
+
+def test_w82_6_stored_archive_can_be_reverified_read_only(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    s3 = FakeS3(steps)
+    ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    before = {p: p.read_bytes() for p in (tmp_path / ws.ROOT).rglob("*") if p.is_file()}
+    rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(s3.get, sleep=lambda s: None))
+    assert rep["checked"] == rep["ok"] == rep["messages"] == 33 and not rep["mismatch"]
+    # an archive whose provenance labels disagree with the bytes is reported, never "ok"
+    root = tmp_path / ws.ROOT / "ecmwf"
+    entry = json.loads((root / "manifest.json").read_text())["runs"][0]
+    log = json.loads(gzip_read(root / entry["evidence"]))
+    u = next(lg for lg in log if lg["field"] == "u10")
+    u["field"] = "v10"
+    (root / entry["evidence"]).write_bytes(__import__("gzip").compress(json.dumps(log).encode()))
+    rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(s3.get, sleep=lambda s: None), every=1)
+    assert len(rep["mismatch"]) == 1 and "field v10" in rep["mismatch"][0]
+    republished = Republish(steps, {"10u": 1.0}, '"v2"')
+    rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(republished.get, sleep=lambda s: None))
+    assert rep["bytes_changed"] == 3 and rep["ok"] < rep["checked"]  # changed bytes are not "verified"
+    after = {p: p.read_bytes() for p in (tmp_path / ws.ROOT).rglob("*") if p.is_file()}
+    assert set(after) == set(before)  # read-only: no file added or removed
 
 
 def test_w82_2_cached_but_no_new_progress_is_a_failure(tmp_path):

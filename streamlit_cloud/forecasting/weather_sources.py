@@ -217,26 +217,56 @@ GRIB_CENTRE = {"gfs": "kwbc", "ecmwf": "ecmf"}
 _IDENTITY_KEYS = ("discipline", "parameterCategory", "parameterNumber", "typeOfLevel", "level", "stepType")
 
 
-def check_message(gid, source: str, m: Message, run: datetime) -> None:
-    """Refuse a GRIB message whose own metadata does not match what the index said it is: centre,
-    parameter, level, statistical type, reference time and forecast step / accumulation period."""
+GRIB_META_KEYS = ("centre", *_IDENTITY_KEYS, "dataDate", "dataTime", "startStep", "endStep")
+
+
+def grib_meta(gid) -> dict:
+    """The metadata of a decoded message that check_meta compares (ecCodes handle -> plain dict)."""
     import eccodes
 
-    get = lambda k: eccodes.codes_get(gid, k)  # noqa: E731
+    return {k: eccodes.codes_get(gid, k) for k in GRIB_META_KEYS}
+
+
+def check_meta(meta: dict, source: str, m: Message, run: datetime) -> None:
+    """Refuse a GRIB message whose own metadata does not match what the index said it is: centre,
+    parameter, level, statistical type, reference time and forecast step / accumulation period."""
     want_id = GRIB_IDENTITY[source].get(m.key)
-    got_id = tuple(get(k) for k in _IDENTITY_KEYS)
+    got_id = tuple(meta[k] for k in _IDENTITY_KEYS)
     start, end = (m.period if m.period else (None, m.step))
     problems = []
     if want_id is None or got_id != want_id:
         problems.append(f"field {m.key}: expected {want_id}, got {got_id}")
-    if get("centre") != GRIB_CENTRE[source]:
-        problems.append(f"centre {get('centre')} != {GRIB_CENTRE[source]}")
-    if (get("dataDate"), get("dataTime")) != (int(f"{run:%Y%m%d}"), int(f"{run:%H%M}")):
-        problems.append(f"reference time {get('dataDate')} {get('dataTime'):04d} != run {run:%Y%m%d %H%M}")
-    if get("endStep") != end or (start is not None and get("startStep") != start):
-        problems.append(f"step {get('startStep')}-{get('endStep')} != expected {start}-{end}")
+    if meta["centre"] != GRIB_CENTRE[source]:
+        problems.append(f"centre {meta['centre']} != {GRIB_CENTRE[source]}")
+    if (meta["dataDate"], meta["dataTime"]) != (int(f"{run:%Y%m%d}"), int(f"{run:%H%M}")):
+        problems.append(f"reference time {meta['dataDate']} {meta['dataTime']:04d} != run {run:%Y%m%d %H%M}")
+    if meta["endStep"] != end or (start is not None and meta["startStep"] != start):
+        problems.append(f"step {meta['startStep']}-{meta['endStep']} != expected {start}-{end}")
     if problems:
         raise SourceError(f"GRIB/index mismatch at {m.url}#{m.offset}+{m.length}: " + "; ".join(problems))
+
+
+def check_range(body: bytes, hdrs: dict, m: Message) -> None:
+    """The range response is exactly the requested bytes and exactly ONE GRIB2 message: Content-Range
+    names the requested range, the length matches, the bytes start with 'GRIB' edition 2, the
+    message's own total length (section 0) equals the range and it ends with '7777'. A 200 with the
+    whole object, a shifted or short range, or a range spanning two messages is refused."""
+    first, last = m.offset, m.offset + m.length - 1
+    cr = hdrs.get("content-range", "")
+    got = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)$", cr.strip())
+    problems = []
+    if not got or (int(got.group(1)), int(got.group(2))) != (first, last):
+        problems.append(f"content-range {cr or 'missing'!r} != bytes {first}-{last}")
+    if len(body) != m.length:
+        problems.append(f"{len(body)} bytes != requested {m.length}")
+    if body[:4] != b"GRIB" or len(body) < 16 or body[7] != 2:
+        problems.append("not a GRIB2 message start")
+    elif int.from_bytes(body[8:16], "big") != len(body):
+        problems.append(f"GRIB total length {int.from_bytes(body[8:16], 'big')} != range length {len(body)}")
+    if body[-4:] != b"7777":
+        problems.append("no GRIB end marker")
+    if problems:
+        raise SourceError(f"bad range response for {m.url}#{m.offset}+{m.length}: " + "; ".join(problems))
 
 
 def decode_points(grib: bytes, expect: Message | None = None, source: str | None = None,
@@ -244,7 +274,7 @@ def decode_points(grib: bytes, expect: Message | None = None, source: str | None
     """(value, grid_lat, grid_lon) at the grid point nearest to each of POINTS (ecCodes).
 
     With ``expect`` (the index entry), ``source`` and ``run``, the message's own metadata is checked
-    against it first (check_message). The nearest grid point must lie within one 0.25 deg cell of
+    against it first (check_meta). The nearest grid point must lie within one 0.25 deg cell of
     every point, so a regional or shifted grid is refused rather than read far away."""
     import eccodes
 
@@ -254,7 +284,7 @@ def decode_points(grib: bytes, expect: Message | None = None, source: str | None
         raise SourceError(f"undecodable GRIB message ({exc})") from exc
     try:
         if expect is not None:
-            check_message(gid, source, expect, run)
+            check_meta(grib_meta(gid), source, expect, run)
         out = []
         for p in POINTS:
             try:
@@ -461,6 +491,7 @@ def fetch_run(source: str, run: datetime, http: Http, steps: tuple[int, ...] = S
                     except VersionChanged:
                         drop(m.url)
                         raise
+                    check_range(body, hdrs, m)  # exactly the requested bytes, exactly one message (W82-4)
                     v = _validator(hdrs)
                     if v is None:  # no object version: coherence of a multi-range object is unprovable
                         drop(m.url)
@@ -574,7 +605,11 @@ def missing_runs(source: str, http: Http, now: datetime, stored: set[str],
     return newest, out
 
 
-ATTEMPT_BUDGET_S = 9 * 60  # per source and call, discovery included: 2 x (9 min + one 60 s request) + pilot + push < 30 min job
+ATTEMPT_BUDGET_S = 6 * 60  # per source and call, discovery included; overshoot <= one 60 s read wait.
+# A full unthrottled run took 89-124 s (11.12.2026), so 6 min leaves ~3x margin; a throttled run keeps
+# its progress in the partial cache and resumes on the next call. Whole job: 2 x (6 + 1) min + the
+# Visual Crossing pilot (90 s total) <= 15.5 min, inside the 16-minute collect step limit of
+# weather-sources.yml, whose step limits sum to the 30-minute job limit (persistence keeps its time).
 
 
 def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int, ...] = STEPS,
@@ -674,6 +709,39 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
             "flags": len(first["flags"]), "newest_complete": newest.isoformat(),
             "backfilled": [e["run"] for e in done if e["backfilled"]],
             "bytes": http.bytes, "requests": http.requests}
+
+
+def verify_stored(out: Path, source: str, run: datetime, http: Http, every: int = 1) -> dict:
+    """READ-ONLY re-check of a stored run (owner request 11.12.2026): for every ``every``-th message in
+    the run's provenance, the recorded byte range is fetched again and (1) its SHA-256 compared with
+    the recorded one, so the check is about the very bytes that were decoded, then (2) its own GRIB
+    metadata compared with the label it was stored under (check_meta). Nothing is written; a run
+    whose provider object was republished or removed is reported as unverifiable, never as correct."""
+    root = out / ROOT / source
+    entry = next(r for r in _load(root / "manifest.json")["runs"] if r["run"] == run.isoformat())
+    log = json.loads(gzip.decompress((root / entry["evidence"]).read_bytes()))
+    report = dict(source=source, run=run.isoformat(), messages=len(log), checked=0, ok=0, mismatch=[],
+                  bytes_changed=0, unavailable=0)
+    for lg in log[::max(1, every)]:
+        m = Message(lg["field"], lg["url"], lg["offset"], lg["length"], lg["step"],
+                    tuple(lg["period"]) if lg["period"] else None)
+        report["checked"] += 1
+        try:
+            body, hdrs = http.fetch(m.url, (m.offset, m.offset + m.length - 1))
+        except SourceError:
+            report["unavailable"] += 1
+            continue
+        if hashlib.sha256(body).hexdigest() != lg["sha256"]:
+            report["bytes_changed"] += 1  # republished or removed: these bytes are not what was decoded
+            continue
+        try:
+            check_range(body, hdrs, m)
+            decode_points(body, m, source, run)
+        except SourceError as exc:
+            report["mismatch"].append(str(exc)[:300])
+            continue
+        report["ok"] += 1
+    return report
 
 
 def available_runs(out: Path, source: str):
