@@ -719,9 +719,24 @@ def verify_stored(out: Path, source: str, run: datetime, http: Http, every: int 
     whose provider object was republished or removed is reported as unverifiable, never as correct."""
     root = out / ROOT / source
     entry = next(r for r in _load(root / "manifest.json")["runs"] if r["run"] == run.isoformat())
-    log = json.loads(gzip.decompress((root / entry["evidence"]).read_bytes()))
-    report = dict(source=source, run=run.isoformat(), messages=len(log), checked=0, ok=0, mismatch=[],
-                  bytes_changed=0, unavailable=0)
+    raw = gzip.decompress((root / entry["evidence"]).read_bytes())
+    log = json.loads(raw)
+    report = dict(source=source, run=run.isoformat(), messages=entry.get("messages"), checked=0, ok=0, mismatch=[],
+                  bytes_changed=0, unavailable=0, evidence_error=None)
+    # The provenance itself must be the one the manifest committed to, before any source byte is
+    # fetched: a shortened or rewritten evidence log could otherwise hide records (QA 12.12.2026).
+    problems = []
+    if hashlib.sha256(raw).hexdigest() != entry.get("evidence_sha256"):
+        problems.append("evidence digest differs from manifest evidence_sha256")
+    if not isinstance(log, list) or len(log) != entry.get("messages"):
+        problems.append(f"evidence has {len(log) if isinstance(log, list) else '?'} records, manifest says "
+                        f"{entry.get('messages')}")
+    table = root / entry["file"]
+    if not table.exists() or hashlib.sha256(gzip.decompress(table.read_bytes())).hexdigest() != entry.get("sha256"):
+        problems.append("stored table digest differs from manifest sha256")
+    if problems:
+        report["evidence_error"] = "; ".join(problems)
+        return report  # nothing is reported as verified from provenance that is not the committed one
     for lg in log[::max(1, every)]:
         m = Message(lg["field"], lg["url"], lg["offset"], lg["length"], lg["step"],
                     tuple(lg["period"]) if lg["period"] else None)

@@ -1019,13 +1019,18 @@ def test_w82_6_stored_archive_can_be_reverified_read_only(tmp_path):
     before = {p: p.read_bytes() for p in (tmp_path / ws.ROOT).rglob("*") if p.is_file()}
     rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(s3.get, sleep=lambda s: None))
     assert rep["checked"] == rep["ok"] == rep["messages"] == 33 and not rep["mismatch"]
-    # an archive whose provenance labels disagree with the bytes is reported, never "ok"
+    assert rep["evidence_error"] is None
+    # an archive whose (manifest-consistent) provenance labels disagree with the bytes is reported, never "ok"
     root = tmp_path / ws.ROOT / "ecmwf"
-    entry = json.loads((root / "manifest.json").read_text())["runs"][0]
+    manifest = json.loads((root / "manifest.json").read_text())
+    entry = manifest["runs"][0]
     log = json.loads(gzip_read(root / entry["evidence"]))
     u = next(lg for lg in log if lg["field"] == "u10")
     u["field"] = "v10"
-    (root / entry["evidence"]).write_bytes(__import__("gzip").compress(json.dumps(log).encode()))
+    raw = json.dumps(log).encode()
+    (root / entry["evidence"]).write_bytes(__import__("gzip").compress(raw))
+    entry["evidence_sha256"] = __import__("hashlib").sha256(raw).hexdigest()
+    (root / "manifest.json").write_text(json.dumps(manifest))
     rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(s3.get, sleep=lambda s: None), every=1)
     assert len(rep["mismatch"]) == 1 and "field v10" in rep["mismatch"][0]
     republished = Republish(steps, {"10u": 1.0}, '"v2"')
@@ -1033,6 +1038,35 @@ def test_w82_6_stored_archive_can_be_reverified_read_only(tmp_path):
     assert rep["bytes_changed"] == 3 and rep["ok"] < rep["checked"]  # changed bytes are not "verified"
     after = {p: p.read_bytes() for p in (tmp_path / ws.ROOT).rglob("*") if p.is_file()}
     assert set(after) == set(before)  # read-only: no file added or removed
+
+
+@pytest.mark.parametrize("tamper", ["drop_record", "rewrite_record", "table"])
+def test_w82_6_shortened_or_rewritten_evidence_is_never_reported_verified(tmp_path, tamper):
+    """QA 12.12.2026: evidence shortened or rewritten while the manifest stays unchanged must not
+    yield ok == checked; it is reported as an evidence error and no source byte is fetched."""
+    import gzip as _gz
+
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    s3 = FakeS3(steps)
+    ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    root = tmp_path / ws.ROOT / "ecmwf"
+    entry = json.loads((root / "manifest.json").read_text())["runs"][0]
+    log = json.loads(gzip_read(root / entry["evidence"]))
+    if tamper == "drop_record":
+        log.pop(5)  # a valid, shorter evidence JSON; manifest unchanged
+        (root / entry["evidence"]).write_bytes(_gz.compress(json.dumps(log).encode()))
+    elif tamper == "rewrite_record":
+        log[5]["sha256"] = "0" * 64  # same length, rewritten content
+        (root / entry["evidence"]).write_bytes(_gz.compress(json.dumps(log).encode()))
+    else:
+        (root / entry["file"]).write_bytes(_gz.compress(b"point,valid_utc,variable,value\n"))
+    n = s3.requests
+    rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(s3.get, sleep=lambda s: None))
+    assert rep["evidence_error"] and rep["ok"] == 0 and rep["checked"] == 0
+    assert s3.requests == n  # nothing fetched from provenance that is not the committed one
+    if tamper == "drop_record":
+        assert "32 records, manifest says 33" in rep["evidence_error"]
 
 
 def test_w82_2_cached_but_no_new_progress_is_a_failure(tmp_path):
