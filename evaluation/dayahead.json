@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-15T21:54:21+00:00",
+ "generated_at": "2026-12-16T13:41:38+00:00",
  "contract": "day-ahead/1",
  "definition": {
   "issue": "12:00 Asia/Tbilisi (08:00 UTC)",
@@ -21,7 +21,7 @@
  },
  "weather_source": {
   "name": "icon_openmeteo",
-  "multi_point_runs": 77,
+  "multi_point_runs": 80,
   "collector_runs": 17
  },
  "notes": {
