@@ -199,10 +199,19 @@ def _check_plaintext(sealed: dict, plaintext: bytes) -> list[dict]:
 
 
 def _ledger_conflicts(out_dir: Path, recs: list[dict]) -> str | None:
-    """A ledger record that already exists for one of these forecast_ids with different content
-    (written without a reveal): never accepted, never overwritten; the day is refused."""
+    """Pre-write ledger check for one day, aligned with verify's rules: a forecast_id of this day
+    that occurs more than once (identical or not, QA W83-4) or whose existing record differs from
+    the expected one (written without a reveal). Such a day is refused; nothing is ever accepted,
+    collapsed or overwritten."""
     want = {r["forecast_id"]: ledger_record(r) for r in recs}
-    bad = sorted({r["forecast_id"] for r in da.read_ledger(out_dir) if r["forecast_id"] in want and r != want[r["forecast_id"]]})
+    seen: dict[str, list[dict]] = {}
+    for r in da.read_ledger(out_dir):
+        if r["forecast_id"] in want:
+            seen.setdefault(r["forecast_id"], []).append(r)
+    dup = sorted(fid for fid, rs in seen.items() if len(rs) > 1)
+    if dup:
+        return f"ledger holds duplicate records for {', '.join(dup)}"
+    bad = sorted(fid for fid, rs in seen.items() if rs[0] != want[fid])
     return f"ledger already holds different records for {', '.join(bad)}" if bad else None
 
 

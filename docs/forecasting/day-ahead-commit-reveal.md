@@ -78,7 +78,7 @@ The reveal runs only when `now >= reveal_not_before` (end of the delivery day + 
 1. The day key comes from the master, or, for recovery without the master, from an already published key file. When both exist they must agree, and the key file's target, `key_id` and commitment must match the header.
 2. The key must authenticate the ciphertext and header (AES-GCM), and `SHA-256(plaintext)` must equal the commitment.
 3. Every record must match the header: issue time, cutoff, target hours, models, `kind=live`.
-4. Every artifact that already exists must equal the expected content exactly: plaintext byte for byte, ledger records record for record. Nothing existing is ever overwritten.
+4. Every artifact that already exists must equal the expected content exactly: plaintext byte for byte, ledger records record for record. A `forecast_id` of the day may occur at most once in the ledger, even as an identical duplicate (the same uniqueness rule as `verify`, QA W83-4). Nothing existing is ever overwritten.
 5. Only then are the missing artifacts created: `revealed/`, `keys/`, and the ledger records (append, idempotent by `forecast_id`).
 6. On any mismatch nothing is written for that day, so the workflow's persistence step has nothing to commit for it, and the run fails visibly.
 

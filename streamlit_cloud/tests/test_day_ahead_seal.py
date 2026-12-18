@@ -539,3 +539,36 @@ def test_w83_3_workflow_reveal_on_an_invalid_day_leaves_nothing_to_commit(tmp_pa
     assert rc == 2 and rep["days"][0]["result"] == "refused" and files(tmp_path) == before
     wf = (ROOT / ".github/workflows/forecast-day-ahead.yml").read_text(encoding="utf-8")
     assert "git add -A day_ahead" in wf and 'if git diff --cached --quiet; then echo "no changes"; exit 0; fi' in wf
+
+
+# ------------------------------------------------------------------ QA W83-4: duplicates refused before any write
+@pytest.mark.parametrize("missing", ["plaintext", "key", "both"])
+@pytest.mark.parametrize("dup", ["identical", "conflicting"])
+def test_w83_4_duplicate_ledger_records_refuse_recovery_without_writing(tmp_path, missing, dup):
+    rev, keyf, led = _revealed(tmp_path)
+    first = led.read_text().splitlines()[0]
+    extra = json.loads(first)
+    if dup == "conflicting":
+        extra["hours"][0]["mw"] += 1.0
+    led.write_text(led.read_text() + json.dumps(extra, sort_keys=True) + "\n")
+    if missing in ("plaintext", "both"):
+        rev.unlink()
+    if missing in ("key", "both"):
+        keyf.unlink()
+    before = files(tmp_path)
+    if missing != "plaintext":  # no published key: without the master nothing can be opened, nothing written
+        assert ds.reveal(tmp_path, None, REVEAL_AT)["days"][0]["result"] == "no_key" and files(tmp_path) == before
+    for m in ((None, MASTER) if missing == "plaintext" else (MASTER,)):
+        r = ds.reveal(tmp_path, m, REVEAL_AT)["days"][0]
+        assert r["result"] == "refused" and "duplicate records" in r["detail"] and files(tmp_path) == before
+    rc, rep = cli("day-ahead-reveal", "--out-dir", tmp_path, key=MASTER.hex())
+    assert rc == 2 and rep["days"][0]["result"] == "refused" and files(tmp_path) == before
+
+
+def test_w83_4_unique_valid_ledger_still_recovers_idempotently(tmp_path):
+    rev, keyf, led = _revealed(tmp_path)
+    rev.unlink()
+    assert ds.reveal(tmp_path, None, REVEAL_AT)["days"][0]["result"] == "completed"
+    after = files(tmp_path)
+    assert ds.reveal(tmp_path, None, REVEAL_AT)["days"][0]["result"] == "already_revealed" and files(tmp_path) == after
+    assert ds.verify(tmp_path, REVEAL_AT)["ok"]
