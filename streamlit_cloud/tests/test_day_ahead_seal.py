@@ -377,7 +377,7 @@ def test_w83_2_plaintext_without_key_is_partial_and_completed_by_reveal(tmp_path
     (tmp_path / ds.KEYS / f"{TARGET}.json").unlink()
     v = ds.verify(tmp_path, REVEAL_AT)
     assert not v["ok"] and "day key missing" in v["days"][0]["detail"]
-    assert ds.reveal(tmp_path, MASTER, REVEAL_AT)["days"][0]["result"] == "revealed"
+    assert ds.reveal(tmp_path, MASTER, REVEAL_AT)["days"][0]["result"] == "completed"
     assert ds.verify(tmp_path, REVEAL_AT)["ok"]
 
 
@@ -457,3 +457,85 @@ def test_w83_1_workflow_reveal_then_issue_steps_execute_offline(tmp_path):
         rc, rep = cli(*args[4:], key=MASTER.hex())
         assert rc == 0, rep
     assert rep["result"] in ("not_due", "no_recent_complete_hour")  # no GSE data in the empty fixture
+
+
+# ------------------------------------------------------------------ QA W83-3: validate before any write
+def _revealed(tmp_path):
+    issue(tmp_path)
+    ds.reveal(tmp_path, MASTER, REVEAL_AT)
+    return (tmp_path / ds.REVEALED / f"{TARGET}.json", tmp_path / ds.KEYS / f"{TARGET}.json",
+            next((tmp_path / da.LEDGER).glob("*.jsonl")))
+
+
+@pytest.mark.parametrize("master", [None, MASTER])
+@pytest.mark.parametrize("damage", ["wrong_key", "altered_ciphertext"])
+def test_w83_3_both_artifacts_ledger_missing_damaged_is_refused_unchanged(tmp_path, damage, master):
+    rev, keyf, led = _revealed(tmp_path)
+    led.unlink()  # interrupted after plaintext and key
+    if damage == "wrong_key":
+        keyf.write_text(json.dumps({**json.loads(keyf.read_text()), "day_key_hex": "00" * 32}))
+    else:
+        p = sealed_path(tmp_path)
+        p.write_text(json.dumps({**json.loads(p.read_text()), "ciphertext_b64": "AAAA"}))
+    before = files(tmp_path)
+    rep = ds.reveal(tmp_path, master, REVEAL_AT)
+    assert rep["days"][0]["result"] == "refused" and files(tmp_path) == before and da.read_ledger(tmp_path) == []
+
+
+def test_w83_3_plaintext_only_matching_completes_changed_is_never_overwritten(tmp_path):
+    rev, keyf, led = _revealed(tmp_path)
+    keyf.unlink()
+    led.unlink()
+    assert ds.reveal(tmp_path, MASTER, REVEAL_AT)["days"][0]["result"] == "completed"
+    assert ds.verify(tmp_path, REVEAL_AT)["ok"]
+    other = tmp_path / "x"
+    rev, keyf, led = _revealed(other)
+    keyf.unlink()
+    led.unlink()
+    rev.write_bytes(rev.read_bytes().replace(b'"mw":"', b'"mw":"9', 1))  # altered published plaintext
+    before = files(other)
+    r = ds.reveal(other, MASTER, REVEAL_AT)["days"][0]
+    assert r["result"] == "refused" and "left unchanged" in r["detail"] and files(other) == before
+
+
+def test_w83_3_key_only_matching_completes_without_master_inconsistent_is_refused(tmp_path):
+    rev, keyf, led = _revealed(tmp_path)
+    rev.unlink()
+    led.unlink()
+    assert ds.reveal(tmp_path, None, REVEAL_AT)["days"][0]["result"] == "completed"  # published key suffices
+    assert ds.verify(tmp_path, REVEAL_AT)["ok"]
+    other = tmp_path / "x"
+    rev, keyf, led = _revealed(other)
+    rev.unlink()
+    led.unlink()
+    keyf.write_text(json.dumps({**json.loads(keyf.read_text()), "day_key_hex": ds.day_key(MASTER, "2026-11-10").hex()}))
+    before = files(other)
+    for m in (None, MASTER):  # a key that opens nothing, or differs from the master's key
+        assert ds.reveal(other, m, REVEAL_AT)["days"][0]["result"] == "refused" and files(other) == before
+    keyf.write_text(json.dumps({**json.loads(keyf.read_text()), "day_key_hex": ds.day_key(MASTER, TARGET).hex(),
+                                "commitment_sha256": "0" * 64}))
+    before = files(other)
+    assert ds.reveal(other, MASTER, REVEAL_AT)["days"][0]["result"] == "refused" and files(other) == before
+
+
+def test_w83_3_valid_partial_recovery_completes_once_then_changes_no_bytes(tmp_path):
+    rev, keyf, led = _revealed(tmp_path)
+    led.write_text(led.read_text().splitlines()[0] + "\n")
+    assert ds.reveal(tmp_path, None, REVEAL_AT)["days"][0] == {"target_date": TARGET, "result": "completed", "records": 1}
+    after = files(tmp_path)
+    assert ds.reveal(tmp_path, MASTER, REVEAL_AT)["days"][0]["result"] == "already_revealed"
+    assert ds.reveal(tmp_path, None, REVEAL_AT)["days"][0]["result"] == "already_revealed"
+    assert files(tmp_path) == after and ds.verify(tmp_path, REVEAL_AT)["ok"]
+
+
+def test_w83_3_workflow_reveal_on_an_invalid_day_leaves_nothing_to_commit(tmp_path):
+    """The workflow commits day_ahead/ under always(); a refused day must produce no file change, so
+    the persistence step has nothing to commit for it. Uses the real CLI entry point."""
+    rev, keyf, led = _revealed(tmp_path)
+    led.unlink()
+    keyf.write_text(json.dumps({**json.loads(keyf.read_text()), "day_key_hex": "00" * 32}))
+    before = files(tmp_path)
+    rc, rep = cli("day-ahead-reveal", "--out-dir", tmp_path, key=MASTER.hex())
+    assert rc == 2 and rep["days"][0]["result"] == "refused" and files(tmp_path) == before
+    wf = (ROOT / ".github/workflows/forecast-day-ahead.yml").read_text(encoding="utf-8")
+    assert "git add -A day_ahead" in wf and 'if git diff --cached --quiet; then echo "no changes"; exit 0; fi' in wf

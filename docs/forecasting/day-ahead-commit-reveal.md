@@ -74,12 +74,15 @@ The plaintext is compact JSON with sorted keys, ASCII only, and no NaN. MW value
 
 ### Reveal (01:17 Tbilisi the next day)
 
-The reveal runs only when `now >= reveal_not_before` (end of the delivery day + 1 h). Then:
-1. Check `key_id`, derive `K_d`, then decrypt and authenticate.
-2. Check that `SHA-256(plaintext)` equals the commitment.
-3. Check that every record matches the header: issue time, cutoff, target hours, models, `kind=live`.
-4. Only then write `revealed/`, `keys/` and the ledger records. The ledger append is idempotent by `forecast_id`.
-5. On any mismatch, nothing is written for that day and the run fails visibly.
+The reveal runs only when `now >= reveal_not_before` (end of the delivery day + 1 h). For each day, everything is validated **before any write** (QA W83-3):
+1. The day key comes from the master, or, for recovery without the master, from an already published key file. When both exist they must agree, and the key file's target, `key_id` and commitment must match the header.
+2. The key must authenticate the ciphertext and header (AES-GCM), and `SHA-256(plaintext)` must equal the commitment.
+3. Every record must match the header: issue time, cutoff, target hours, models, `kind=live`.
+4. Every artifact that already exists must equal the expected content exactly: plaintext byte for byte, ledger records record for record. Nothing existing is ever overwritten.
+5. Only then are the missing artifacts created: `revealed/`, `keys/`, and the ledger records (append, idempotent by `forecast_id`).
+6. On any mismatch nothing is written for that day, so the workflow's persistence step has nothing to commit for it, and the run fails visibly.
+
+An interrupted reveal is completed by the next run (`completed`), even without the master once the day key is published. A repeated run changes no byte (`already_revealed`).
 
 ### Public verification
 
@@ -109,7 +112,7 @@ The reveal step runs `verify` too. The commands exit with code 2 on any refusal 
 | Repeated reveal | `already_revealed`; no file changes. |
 | Late issue | Real issue time kept, `timing=late`. At or after the start of the delivery day: `expired`, nothing sealed. |
 | Push fails after sealing | The runner's file never reached the public branch, so it is not the forecast. A later run seals a new commitment with its own later time (`late`). Only what reached the remote is revealed. |
-| Reveal interrupted after plaintext and key, before the ledger | The next run completes from the published plaintext (key not needed) and verifies. |
+| Reveal interrupted (any subset of plaintext, key file and ledger written) | The next run validates what exists against the authenticated content, creates only what is missing, and verifies. Any existing artifact that differs (wrong key, altered ciphertext or plaintext) is refused and left unchanged. |
 | Write interrupted while sealing | Atomic rename: no partial sealed file; the next run issues normally. |
 
 ## Trust model and limits

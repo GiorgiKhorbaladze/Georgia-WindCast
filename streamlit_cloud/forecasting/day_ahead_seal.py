@@ -206,9 +206,57 @@ def _ledger_conflicts(out_dir: Path, recs: list[dict]) -> str | None:
     return f"ledger already holds different records for {', '.join(bad)}" if bad else None
 
 
+def _key_doc(sealed: dict, k: bytes, now_ts: pd.Timestamp) -> dict:
+    return {"target_date": sealed["target_date"], "key_id": sealed["key_id"], "day_key_hex": k.hex(),
+            "commitment_sha256": sealed["commitment_sha256"], "revealed_at_utc": now_ts.isoformat()}
+
+
+def _plan_day(sealed: dict, rev: Path, keyf: Path, master: bytes | None, out_dir: Path) -> tuple[bytes, bytes, list[dict]]:
+    """Everything a reveal of this day may write, validated BEFORE any write (QA W83-3).
+
+    The day key comes from the master or, for recovery without the master, from the already
+    published key file; when both exist they must agree. The key must authenticate the
+    ciphertext AND header (AES-GCM) and the plaintext must hash to the commitment. Every artifact
+    that already exists (plaintext, key file, ledger records) must equal the expected content
+    byte for byte or record for record; nothing existing is ever overwritten. Raises SealError."""
+    published = None
+    if keyf.exists():
+        try:
+            doc = json.loads(keyf.read_text(encoding="utf-8"))
+            published = bytes.fromhex(doc["day_key_hex"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise SealError(f"published key file unreadable: {exc}") from exc
+        if (doc.get("target_date"), doc.get("key_id"), doc.get("commitment_sha256")) != (
+                sealed["target_date"], sealed["key_id"], sealed["commitment_sha256"]):
+            raise SealError("published key file does not match the sealed header")
+    if master is not None:
+        if sealed["key_id"] != key_id(master):
+            raise SealError("key_mismatch: sealed with another master key (lost or rotated): cannot be revealed")
+        k = day_key(master, sealed["target_date"])
+        if published is not None and published != k:
+            raise SealError("published day key differs from the key derived from the master")
+    elif published is not None:
+        k = published
+    else:
+        raise SealError("no_key")
+    plaintext = _open(sealed, k)  # authenticates ciphertext and header
+    recs = _check_plaintext(sealed, plaintext)
+    if rev.exists() and rev.read_bytes() != plaintext:
+        raise SealError("published plaintext differs from the authenticated plaintext; left unchanged")
+    clash = _ledger_conflicts(out_dir, recs)
+    if clash:
+        raise SealError(clash)
+    return plaintext, k, recs
+
+
 def reveal(out_dir: Path, master: bytes | None, now: datetime) -> dict:
-    """Reveal every sealed day whose delivery day has ended. Idempotent; refuses on any mismatch and
-    then writes nothing for that day (the sealed file is never altered or replaced)."""
+    """Reveal every sealed day whose delivery day has ended.
+
+    Per day, everything is validated first (_plan_day); only then are the MISSING artifacts
+    created (plaintext, key file, ledger records), each existing one having been proven equal to
+    the expected content. On any mismatch nothing is written for that day. Idempotent: a repeated
+    call writes nothing ("already_revealed"); an interrupted reveal is completed ("completed"),
+    also without the master once the day key has been published."""
     now_ts = pd.Timestamp(now)
     results = []
     for path in sorted((out_dir / SEALED).glob("*.json")):
@@ -218,40 +266,25 @@ def reveal(out_dir: Path, master: bytes | None, now: datetime) -> dict:
         if now_ts < pd.Timestamp(sealed["reveal_not_before_utc"]):
             results.append({"target_date": target, "result": "not_yet"})
             continue
-        if rev.exists() and keyf.exists():
-            # finish a reveal interrupted after the plaintext and key were written (ledger is idempotent)
-            recs = _check_plaintext(sealed, rev.read_bytes())
-            clash = _ledger_conflicts(out_dir, recs)
-            if clash:
-                results.append({"target_date": target, "result": "refused", "detail": clash})
-                continue
-            n = da.append_ledger(out_dir, [ledger_record(r) for r in recs])
-            results.append({"target_date": target, "result": "already_revealed" if n == 0 else "completed",
-                            "records": n})
-            continue
-        if master is None:
-            results.append({"target_date": target, "result": "no_key"})
-            continue
-        if sealed["key_id"] != key_id(master):
-            results.append({"target_date": target, "result": "key_mismatch",
-                            "detail": "sealed with another master key (lost or rotated): cannot be revealed"})
-            continue
-        k = day_key(master, target)
         try:
-            plaintext = _open(sealed, k)
-            recs = _check_plaintext(sealed, plaintext)
-            clash = _ledger_conflicts(out_dir, recs)
-            if clash:
-                raise SealError(clash)
+            plaintext, k, recs = _plan_day(sealed, rev, keyf, master, out_dir)
         except SealError as exc:
-            results.append({"target_date": target, "result": "refused", "detail": str(exc)})
+            msg = str(exc)
+            kind = "no_key" if msg == "no_key" else "key_mismatch" if msg.startswith("key_mismatch") else "refused"
+            results.append({"target_date": target, "result": kind,
+                            **({} if kind == "no_key" else {"detail": msg.removeprefix("key_mismatch: ")})})
             continue
-        _write_atomic(rev, plaintext)
-        _write_atomic(keyf, json.dumps({"target_date": target, "key_id": sealed["key_id"], "day_key_hex": k.hex(),
-                                        "commitment_sha256": sealed["commitment_sha256"],
-                                        "revealed_at_utc": now_ts.isoformat()}, indent=1, sort_keys=True).encode() + b"\n")
+        existed = rev.exists() or keyf.exists()
+        wrote = False
+        if not rev.exists():
+            _write_atomic(rev, plaintext)
+            wrote = True
+        if not keyf.exists():
+            _write_atomic(keyf, json.dumps(_key_doc(sealed, k, now_ts), indent=1, sort_keys=True).encode() + b"\n")
+            wrote = True
         n = da.append_ledger(out_dir, [ledger_record(r) for r in recs])
-        results.append({"target_date": target, "result": "revealed", "records": n})
+        result = "revealed" if not existed else "completed" if (wrote or n) else "already_revealed"
+        results.append({"target_date": target, "result": result, "records": n})
     counts: dict = {}
     for r in results:
         counts[r["result"]] = counts.get(r["result"], 0) + 1
