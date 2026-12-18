@@ -1,0 +1,20 @@
+{
+ "url": "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/20261211/06z/ifs/0p25/oper/20261211060000-0h-oper-fc.grib2",
+ "index_line": {
+  "domain": "g",
+  "date": "20261211",
+  "time": "0600",
+  "expver": "0001",
+  "class": "od",
+  "type": "fc",
+  "stream": "oper",
+  "levtype": "sfc",
+  "step": "0",
+  "param": "10fg",
+  "_offset": 12405220,
+  "_length": 224
+ },
+ "content_range": "bytes 12405220-12405443/95204133",
+ "etag": "\"ff02e753037cce2e6471625b677dbe59\"",
+ "licence": "ECMWF open data, CC BY 4.0 (Copyright ECMWF); one 224-byte message, unchanged"
+}

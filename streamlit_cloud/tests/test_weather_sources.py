@@ -76,9 +76,21 @@ def test_http_retries_slowdown_then_fails_cleanly():
 eccodes = pytest.importorskip("eccodes")
 
 
-def grib(value_fn):
-    """A real GRIB2 message (ecCodes sample, regular lat/lon over Georgia) with given values."""
+def meta(source, key, step, run=RUN, period=None):
+    """GRIB metadata that a real message of this field/step/run carries (ws.GRIB_IDENTITY)."""
+    d, c, n, tol, lev, st = ws.GRIB_IDENTITY[source][key]
+    start, end = period if period else (max(0, step - 1) if st == "max" else step, step)
+    return [("centre", ws.GRIB_CENTRE[source]), ("dataDate", int(f"{run:%Y%m%d}")), ("dataTime", int(f"{run:%H%M}")),
+            ("discipline", d), ("parameterCategory", c), ("parameterNumber", n), ("typeOfLevel", tol),
+            ("level", lev), ("stepType", st), ("startStep", start), ("endStep", end)]
+
+
+def grib(value_fn, keys=()):
+    """A real GRIB2 message (ecCodes sample, regular lat/lon over Georgia) with given values and
+    metadata ``keys`` (see meta)."""
     gid = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+    for k, v in keys:
+        eccodes.codes_set(gid, k, v)
     eccodes.codes_set_key_vals(gid, {"Ni": 21, "Nj": 13, "latitudeOfFirstGridPointInDegrees": 44.0,
                                      "longitudeOfFirstGridPointInDegrees": 40.0, "latitudeOfLastGridPointInDegrees": 41.0,
                                      "longitudeOfLastGridPointInDegrees": 45.0, "iDirectionIncrementInDegrees": 0.25,
@@ -105,28 +117,34 @@ class FakeS3:
     VALUES = {"msl": 101300.0, "sp": 92000.0, "2t": 283.15, "2d": 278.15, "10u": 3.0, "10v": 4.0,
               "100u": 6.0, "100v": 8.0, "10fg": 9.0, "tcc": 0.5}
 
-    def __init__(self, steps):
+    def __init__(self, steps, run=RUN):
         self.steps, self.files = steps, {}
         for step in steps:
             parts, index, off = [], [], 0
             for param, val in {**self.VALUES, "tp": 0.001 * step}.items():
-                b = grib(lambda la, lo, v=val: v)
+                key = ws.ECMWF_FIELDS[param]
+                b = grib(lambda la, lo, v=val: v, meta("ecmwf", key, step, run, (0, step) if key == "tp" else None))
                 index.append(json.dumps({"param": param, "levtype": "sfc", "_offset": off, "_length": len(b)}))
                 parts.append(b)
                 off += len(b)
-            self.files[ws.ecmwf_file(RUN, step, "grib2")] = b"".join(parts)
-            self.files[ws.ecmwf_file(RUN, step, "index")] = "\n".join(index).encode()
+            self.files[ws.ecmwf_file(run, step, "grib2")] = b"".join(parts)
+            self.files[ws.ecmwf_file(run, step, "index")] = "\n".join(index).encode()
         self.requests = 0
+
+    etag = '"v1"'  # S3 object version of every file (changed by tests that republish)
 
     def get(self, url, headers):
         self.requests += 1
         if url not in self.files:
             return 404, b"", {}
         body = self.files[url]
+        if headers.get("If-Match") and headers["If-Match"] != self.etag:
+            return 412, b"", {}
         if "Range" in headers:
             a, b = (int(x) for x in headers["Range"].split("=")[1].split("-"))
-            return 206, body[a:b + 1], {"last-modified": "Fri, 20 Nov 2026 19:34:01 GMT"}
-        return 200, body, {}
+            return 206, body[a:b + 1], {"last-modified": "Fri, 20 Nov 2026 19:34:01 GMT", "etag": self.etag,
+                                        "content-range": f"bytes {a}-{min(b, len(body) - 1)}/{len(body)}"}
+        return 200, body, {"etag": self.etag}
 
 
 def test_collect_stores_canonical_table_once_with_provenance(tmp_path):
@@ -320,13 +338,9 @@ class MultiRunS3(FakeS3):
     """The same fake files published for several runs (each run complete)."""
 
     def __init__(self, steps, runs):
-        super().__init__(steps)
-        base = dict(self.files)
-        self.files = {}
-        for run in runs:
-            for url, body in base.items():
-                self.files[url.replace(RUN.strftime("%Y%m%d/%Hz"), run.strftime("%Y%m%d/%Hz"))
-                                .replace(RUN.strftime("%Y%m%d%H%M%S"), run.strftime("%Y%m%d%H%M%S"))] = body
+        super().__init__(steps, runs[0])
+        for run in runs[1:]:  # each run's messages carry that run's own reference time
+            self.files.update(FakeS3(steps, run).files)
 
 
 def test_skipped_schedule_runs_are_backfilled_newest_first_with_real_retrieval_times(tmp_path):
@@ -533,10 +547,10 @@ def test_w78_2_retry_after_partial_failure_keeps_the_stored_run_and_recovers_the
     s3 = MultiRunS3(steps, [a, gap, newest])
     real = ws.fetch_run
 
-    def flaky(source, run, http, steps):
+    def flaky(source, run, http, steps, **kw):
         if run == gap:
             raise ws.SourceError("gave up after retries")
-        return real(source, run, http, steps)
+        return real(source, run, http, steps, **kw)
 
     monkeypatch.setattr(ws, "fetch_run", flaky)
     now = newest + timedelta(hours=8)
@@ -549,3 +563,658 @@ def test_w78_2_retry_after_partial_failure_keeps_the_stored_run_and_recovers_the
     m = _entries(tmp_path)
     assert res["backfilled"] == [gap.isoformat()] and m[gap.isoformat()]["backfilled"] is True
     assert m[newest.isoformat()]["backfilled"] is False and m[gap.isoformat()]["retrieved"] > m[newest.isoformat()]["retrieved"]
+
+
+# --- Resume after S3 throttling (05.12.2026: ECMWF missed 04.12 00/06/12Z) ---------------------
+class Throttled(FakeS3):
+    """Answers 503 for every GRIB range request after ``ok`` successful ones (index files pass)."""
+
+    def __init__(self, steps, ok):
+        super().__init__(steps)
+        self.ok, self.ranges = ok, 0
+
+    def get(self, url, headers):
+        if "Range" in headers and url.endswith(".grib2") and headers["Range"] != "bytes=0-0":
+            self.ranges += 1
+            if self.ranges > self.ok:
+                self.requests += 1
+                return 503, b"", {}
+        return super().get(url, headers)
+
+
+def test_throttled_run_resumes_and_is_available_only_when_complete(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    first = Throttled(steps, ok=12)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(first.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert res["result"] == "partial" and res["messages_kept"] == 12 and res["new_messages"] == 12
+    assert ws.available_runs(tmp_path, "ecmwf") == []  # an incomplete run is never usable
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    assert part.exists() and part.stat().st_size < 50_000  # decoded points only, no GRIB bytes
+    later = now + timedelta(hours=1)
+    second = FakeS3(steps)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(second.get, sleep=lambda s: None), later, steps, clock=lambda: later)
+    assert res["result"] == "stored" and not part.exists()
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert entry["attempts"] == 2 and entry["resumed_messages"] == 12 and entry["retrieved"] == later.isoformat()
+    assert entry["first_started"] == now.isoformat()
+    n_msgs = 3 * (len(FakeS3.VALUES) + 1)
+    assert entry["messages"] == n_msgs
+    # identical table to an uninterrupted download
+    fresh = tmp_path / "fresh"
+    ws.collect(fresh, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), later, steps, clock=lambda: later)
+    a, b = ws.load_run(tmp_path, "ecmwf", RUN), ws.load_run(fresh, "ecmwf", RUN)
+    import pandas as pd
+
+    pd.testing.assert_frame_equal(a.sort_values(list(a.columns)).reset_index(drop=True),
+                                  b.sort_values(list(b.columns)).reset_index(drop=True))
+
+
+def test_no_progress_still_fails_visibly_and_stale_partials_are_dropped(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    with pytest.raises(ws.SourceError):
+        ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=0).get, sleep=lambda s: None), now, steps)
+    old = tmp_path / ws.ROOT / "ecmwf" / "partial" / "20261101T0000Z.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("{}")
+    ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert not old.exists()
+
+
+def test_time_budget_stops_cleanly_with_progress(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ticks = iter(range(10_000))
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps,
+                     clock=lambda: now, budget_s=5, monotonic=lambda: float(next(ticks)))
+    assert res["result"] == "partial" and 0 < res["messages_kept"] < 33 and "time budget" in res["error"]
+
+
+def test_transport_errors_are_retried_like_throttling():
+    import httpx
+
+    calls = []
+
+    def get(url, headers):
+        calls.append(url)
+        if len(calls) < 3:
+            raise httpx.ConnectError("reset")
+        return 200, b"ok", {}
+
+    assert ws.Http(get, sleep=lambda s: None).fetch("https://x/y")[0] == b"ok" and len(calls) == 3
+
+    def bug(url, headers):
+        raise KeyError("programming error")  # not a transport failure: surfaces at once
+
+    with pytest.raises(KeyError):
+        ws.Http(bug, sleep=lambda s: None).fetch("https://x/y")
+
+
+# --- QA W82 (05.12.2026) counterexamples -------------------------------------------------------
+class Republish(FakeS3):
+    """Version B: same URLs and byte layout, different values and ETag."""
+
+    def __init__(self, steps, values, etag):
+        self.VALUES = {**FakeS3.VALUES, **values}
+        super().__init__(steps)
+        self.etag = etag
+
+
+def _table(out):
+    df = ws.load_run(out, "ecmwf", RUN)
+    return df.sort_values(list(df.columns)).reset_index(drop=True)
+
+
+def test_w82_1_republished_object_never_mixes_versions(tmp_path):
+    import pandas as pd
+
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    assert res["result"] == "partial"
+    b = Republish(steps, {"10u": 1.0, "2t": 290.15}, '"v2"')  # same URLs/ranges, new bytes and ETag
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(b.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert res["result"] == "stored" and entry["resumed_messages"] == 0  # all of version A discarded
+    clean = tmp_path / "clean"
+    ws.collect(clean, "ecmwf", ws.Http(Republish(steps, {"10u": 1.0, "2t": 290.15}, '"v2"').get,
+                                       sleep=lambda s: None), now, steps, clock=lambda: now)
+    pd.testing.assert_frame_equal(_table(tmp_path), _table(clean))  # exactly version B
+    assert {m["etag"] for m in json.loads(gzip_read(tmp_path / ws.ROOT / "ecmwf" / entry["evidence"]))} == {'"v2"'}
+
+
+def gzip_read(path):
+    import gzip as _gz
+
+    return _gz.decompress(path.read_bytes()).decode()
+
+
+def test_w82_1_overwrite_during_the_attempt_fails_closed(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+
+    class Overwrite(FakeS3):
+        def get(self, url, headers):
+            if "Range" in headers and url.endswith(".grib2") and headers["Range"] != "bytes=0-0":
+                self.n = getattr(self, "n", 0) + 1
+                if self.n == 15:
+                    self.etag = '"v2"'  # provider overwrites the object mid-run
+            return super().get(url, headers)
+
+    s3 = Overwrite(steps)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert res["result"] == "partial" and "changed" in res["error"]
+    assert ws.available_runs(tmp_path, "ecmwf") == []  # nothing mixed was published
+    part = json.loads((tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json").read_text())
+    assert all(v["validator"] == '"v1"' for v in part["messages"].values())
+    changed_url = ws.ecmwf_file(RUN, 3, "grib2")  # the 15th range lies in the 3 h file
+    assert not any(v["log"]["url"] == changed_url for v in part["messages"].values())
+
+
+def test_w82_1_objects_without_validator_are_not_cached(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+
+    class NoTag(Throttled):
+        def get(self, url, headers):
+            st, body, h = super().get(url, headers)
+            return st, body, {k: v for k, v in h.items() if k != "etag"}
+
+    with pytest.raises(ws.SourceError):  # nothing could be kept: a failure, not a partial
+        ws.collect(tmp_path, "ecmwf", ws.Http(NoTag(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    assert not (tmp_path / ws.ROOT / "ecmwf" / "partial").exists() or \
+        not list((tmp_path / ws.ROOT / "ecmwf" / "partial").glob("*.json"))
+
+
+def _swap_index_params(s3, steps, i=0, j=1):
+    """Same object bytes and ETag; the index now labels messages i and j with each other's param."""
+    for st in steps:
+        idx = s3.files[ws.ecmwf_file(RUN, st, "index")].decode().split("\n")
+        a, b = json.loads(idx[i]), json.loads(idx[j])
+        a["param"], b["param"] = b["param"], a["param"]
+        idx[i], idx[j] = json.dumps(a), json.dumps(b)
+        s3.files[ws.ecmwf_file(RUN, st, "index")] = "\n".join(idx).encode()
+
+
+def _cached_messages_match_their_bytes(out, s3):
+    """Every message kept in the partial cache decodes (from the served bytes) to what its label says."""
+    path = out / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    if not path.exists():
+        return True
+    for v in json.loads(path.read_text())["messages"].values():
+        lg = v["log"]
+        body = s3.files[lg["url"]][lg["offset"]:lg["offset"] + lg["length"]]
+        m = ws.Message(lg["field"], lg["url"], lg["offset"], lg["length"], lg["step"],
+                       tuple(lg["period"]) if lg["period"] else None)
+        ws.decode_points(body, m, "ecmwf", RUN)  # raises on any mismatch
+    return True
+
+
+def _assert_refused(out, res_or_exc, s3):
+    msg = res_or_exc["error"] if isinstance(res_or_exc, dict) else str(res_or_exc)
+    assert "GRIB/index mismatch" in msg
+    assert ws.available_runs(out, "ecmwf") == []  # nothing published from a mislabelled message
+    assert _cached_messages_match_their_bytes(out, s3)
+
+
+def _collect(out, s3, steps, now):
+    try:
+        return ws.collect(out, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    except ws.SourceError as exc:
+        return exc
+
+
+def test_w82_4_index_relabelling_with_unchanged_bytes_is_refused_even_on_resume(tmp_path):
+    """Adversarial index/object mismatch (owner re-review 11.12.2026): the ETag binds byte ranges to one
+    object version but says nothing about whether the separately fetched index describes it."""
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    s3 = FakeS3(steps)
+    _swap_index_params(s3, steps)  # msl <-> sp: same units, plausible values, only GRIB metadata differs
+    _assert_refused(tmp_path, _collect(tmp_path, s3, steps, now), s3)
+    fresh = tmp_path / "fresh"  # and without any cache
+    _assert_refused(fresh, _collect(fresh, s3, steps, now), s3)
+
+
+@pytest.mark.parametrize("swap", [(2, 3), (4, 5), (6, 7), (8, 9)])  # 2t/2d, 10u/10v, 100u/100v, 10fg/tcc
+def test_w82_4_every_field_pair_relabelling_is_refused(tmp_path, swap):
+    steps = (0, 3, 6)
+    s3 = FakeS3(steps)
+    _swap_index_params(s3, steps, *swap)
+    _assert_refused(tmp_path, _collect(tmp_path, s3, steps, RUN + timedelta(hours=8)), s3)
+
+
+def test_w82_4_object_of_another_run_or_step_behind_a_valid_index_is_refused(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    other_run = FakeS3(steps, RUN - timedelta(hours=6))
+    s3 = FakeS3(steps)
+    for st in steps:  # identical byte layout, but the bytes are the previous run's
+        s3.files[ws.ecmwf_file(RUN, st, "grib2")] = other_run.files[ws.ecmwf_file(RUN - timedelta(hours=6), st, "grib2")]
+    _assert_refused(tmp_path / "run", _collect(tmp_path / "run", s3, steps, now), s3)
+    s3 = FakeS3(steps)
+    s3.files[ws.ecmwf_file(RUN, 3, "grib2")] = s3.files[ws.ecmwf_file(RUN, 6, "grib2")]  # step 6 behind step 3
+    _assert_refused(tmp_path / "step", _collect(tmp_path / "step", s3, steps, now), s3)
+
+
+@pytest.mark.parametrize("change,needle", [
+    (("centre", "kwbc"), "centre"),
+    (("level", 100), "field u10"),
+    (("stepType", "avg"), "field u10"),
+    (("dataTime", 0), "reference time"),
+    (("endStep", 9), "step"),
+])
+def test_w82_4_decode_checks_each_metadata_item(change, needle):
+    m = ws.Message("u10", "u", 0, 1, 3)
+    keys = [kv for kv in meta("ecmwf", "u10", 3) if kv[0] != change[0]] + [change]
+    keys.sort(key=lambda kv: [k for k, _ in meta("ecmwf", "u10", 3)].index(kv[0]))
+    with pytest.raises(ws.SourceError, match=needle):
+        ws.decode_points(grib(lambda la, lo: 3.0, keys), m, "ecmwf", RUN)
+    assert ws.decode_points(grib(lambda la, lo: 3.0, meta("ecmwf", "u10", 3)), m, "ecmwf", RUN)[0][0] == 3.0
+
+
+def test_w82_4_accumulation_period_must_match_the_index():
+    m = ws.Message("tp", "u", 0, 1, 6, (0, 6))
+    with pytest.raises(ws.SourceError, match="step"):
+        ws.decode_points(grib(lambda la, lo: 0.001, meta("ecmwf", "tp", 6, period=(3, 6))), m, "ecmwf", RUN)
+    ws.decode_points(grib(lambda la, lo: 0.001, meta("ecmwf", "tp", 6, period=(0, 6))), m, "ecmwf", RUN)
+
+
+def test_w82_4_grid_that_does_not_cover_the_points_is_refused():
+    gid = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+    eccodes.codes_set_key_vals(gid, {"Ni": 5, "Nj": 5, "latitudeOfFirstGridPointInDegrees": 10.0,
+                                     "longitudeOfFirstGridPointInDegrees": 0.0, "latitudeOfLastGridPointInDegrees": 9.0,
+                                     "longitudeOfLastGridPointInDegrees": 1.0, "iDirectionIncrementInDegrees": 0.25,
+                                     "jDirectionIncrementInDegrees": 0.25})
+    eccodes.codes_set_values(gid, [1.0] * 25)
+    body = eccodes.codes_get_message(gid)
+    eccodes.codes_release(gid)
+    with pytest.raises(ws.SourceError, match="not near"):
+        ws.decode_points(body)
+    with pytest.raises(ws.SourceError):  # truncated bytes are a source error, never an ecCodes crash
+        ws.decode_points(body[: len(body) // 2])
+
+
+class BadRange(FakeS3):
+    """Serves GRIB range requests wrongly in one of several ways (index files and probes pass)."""
+
+    def __init__(self, steps, mode):
+        super().__init__(steps)
+        self.mode = mode
+
+    def get(self, url, headers):
+        st, body, h = super().get(url, headers)
+        if not (url.endswith(".grib2") and "Range" in headers and headers["Range"] != "bytes=0-0"):
+            return st, body, h
+        a, b = (int(x) for x in headers["Range"].split("=")[1].split("-"))
+        full = self.files[url]
+        if self.mode == "whole_object":  # Range ignored: 200 with the entire object
+            return 200, full, {k: v for k, v in h.items() if k != "content-range"}
+        if self.mode == "shifted":  # the server answers a different range of the right length
+            a2, b2 = a + 1, b + 1
+            return 206, full[a2:b2 + 1], {**h, "content-range": f"bytes {a2}-{b2}/{len(full)}"}
+        if self.mode == "short":  # truncated body, honest header
+            return 206, body[:-10], h
+        if self.mode == "two_messages":  # header lies: two messages in one range
+            nxt = full[a:b + 1 + (b - a + 1)]
+            return 206, nxt, {**h, "content-range": f"bytes {a}-{b}/{len(full)}"}
+        if self.mode == "no_content_range":
+            return 206, body, {k: v for k, v in h.items() if k != "content-range"}
+        raise AssertionError(self.mode)
+
+
+@pytest.mark.parametrize("mode", ["whole_object", "shifted", "short", "two_messages", "no_content_range"])
+def test_w82_4_inconsistent_range_responses_are_refused(tmp_path, mode):
+    steps = (0, 3, 6)
+    s3 = BadRange(steps, mode)
+    res = _collect(tmp_path, s3, steps, RUN + timedelta(hours=8))
+    msg = res["error"] if isinstance(res, dict) else str(res)
+    assert "bad range response" in msg
+    assert ws.available_runs(tmp_path, "ecmwf") == []
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    assert not part.exists() or not json.loads(part.read_text())["messages"]
+
+
+def test_w82_4_range_check_unit_cases():
+    body = grib(lambda la, lo: 1.0, meta("ecmwf", "u10", 0))
+    m = ws.Message("u10", "u", 100, len(body), 0)
+    ok = {"content-range": f"bytes 100-{99 + len(body)}/9999"}
+    ws.check_range(body, ok, m)
+    for bad_body, hdrs, needle in [
+        (body, {"content-range": f"bytes 101-{100 + len(body)}/9999"}, "content-range"),
+        (body, {}, "content-range"),
+        (body[:-1] + b"8", ok, "end marker"),
+        (b"XXXX" + body[4:], ok, "GRIB2"),
+        (body[:8] + (len(body) + 1).to_bytes(8, "big") + body[16:], ok, "total length"),
+    ]:
+        with pytest.raises(ws.SourceError, match=needle):
+            ws.check_range(bad_body, hdrs, m)
+
+
+# --- positive controls on REAL source data (recorded 11.12.2026 from AWS Open Data) ------------------
+LIVE_META = json.loads((FIX / "grib_meta_live_20261211.json").read_text())
+
+
+@pytest.mark.parametrize("source", ["gfs", "ecmwf"])
+def test_w82_4_real_metadata_of_every_selected_field_matches_the_identity_table(source):
+    rec = LIVE_META["sources"][source]
+    run = datetime.fromisoformat(rec["run"])
+    seen = set()
+    for r in rec["messages"]:
+        m = ws.Message(r["key"], "u", 0, 1, r["step"], tuple(r["period"]) if r["period"] else None)
+        ws.check_meta(r["meta"], source, m, run)  # the real message is accepted for its index label
+        seen.add(r["key"])
+        for other in set(ws.GRIB_IDENTITY[source]) - {r["key"]}:  # and refused under any other label
+            if ws.GRIB_IDENTITY[source][other] != ws.GRIB_IDENTITY[source][r["key"]]:
+                with pytest.raises(ws.SourceError, match="field"):
+                    ws.check_meta(r["meta"], source, ws.Message(other, "u", 0, 1, r["step"], m.period), run)
+        with pytest.raises(ws.SourceError, match="reference time"):
+            ws.check_meta(r["meta"], source, m, run - timedelta(hours=6))
+        with pytest.raises(ws.SourceError, match="centre"):
+            ws.check_meta(r["meta"], "ecmwf" if source == "gfs" else "gfs",
+                          ws.Message(r["key"] if r["key"] in ws.GRIB_IDENTITY["gfs"] and r["key"] in
+                                     ws.GRIB_IDENTITY["ecmwf"] else "t2", "u", 0, 1, r["step"], m.period), run)
+    assert seen == set(ws.GRIB_IDENTITY[source])  # every field the index selects was seen in real data
+    periods = {tuple(r["period"]) for r in rec["messages"] if r["period"]}
+    assert (6, 12) in periods if source == "gfs" else (0, 12) in periods  # real accumulation windows
+
+
+def test_w82_4_real_ecmwf_message_bytes_pass_range_and_metadata_checks():
+    info = json.loads((FIX / "ecmwf_20261211T06_0h_10fg.json").read_text())
+    body = (FIX / "ecmwf_20261211T06_0h_10fg.grib2").read_bytes()
+    row = info["index_line"]
+    m = ws.parse_ecmwf_index(json.dumps(row), info["url"], 0)[0]
+    assert (m.key, m.offset, m.length) == ("gust", 12405220, 224)
+    ws.check_range(body, {"content-range": info["content_range"]}, m)
+    run = datetime(2026, 12, 11, 6, tzinfo=UTC)
+    vals = ws.decode_points(body, m, "ecmwf", run)
+    assert len(vals) == len(POINTS) and all(math.isfinite(v) for v, _la, _lo in vals)
+    with pytest.raises(ws.SourceError, match="GRIB/index mismatch"):  # same real bytes, wrong label
+        ws.decode_points(body, ws.Message("u10", m.url, m.offset, m.length, 0), "ecmwf", run)
+
+
+def test_w82_4_partials_from_the_unvalidated_cache_format_are_never_reused(tmp_path, monkeypatch):
+    """A partial written by the previous decoder (partial/2, no GRIB/index check) must not bypass the
+    new checks: its config identity differs, so nothing of it is resumed."""
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    monkeypatch.setattr(ws, "CACHE_VERSION", "partial/2")
+    monkeypatch.setattr(ws, "check_meta", lambda *a, **k: None)  # the old decoder: no metadata check
+    ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    assert json.loads(part.read_text())["messages"]
+    monkeypatch.undo()
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps,
+                     clock=lambda: now)
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert res["result"] == "stored" and entry["resumed_messages"] == 0
+
+
+def test_w82_4_u_v_swap_reproduction_from_qa_is_refused(tmp_path):
+    """QA 11.12.2026 reproduction: only the 10u/10v index labels swapped, bytes and ETags stable.
+    Before the fix the run was stored with wind direction 233.13 instead of 216.87 degrees."""
+    steps = (0, 3, 6)
+    s3 = FakeS3(steps)
+    _swap_index_params(s3, steps, 4, 5)
+    res = _collect(tmp_path, s3, steps, RUN + timedelta(hours=8))
+    assert "field u10" in (res["error"] if isinstance(res, dict) else str(res)) or \
+        "field v10" in (res["error"] if isinstance(res, dict) else str(res))
+    assert ws.available_runs(tmp_path, "ecmwf") == []
+
+
+def test_w82_5_weather_job_step_limits_reserve_time_for_persistence():
+    import re
+
+    from forecasting import run as frun
+
+    text = (Path(__file__).resolve().parents[2] / ".github/workflows/weather-sources.yml").read_text(encoding="utf-8")
+    job_limit = int(re.search(r"^    timeout-minutes: (\d+)", text, re.M).group(1))
+    steps = re.split(r"^      - ", text.split("\n    steps:\n", 1)[1], flags=re.M)[1:]
+    limits = {st.splitlines()[0]: int(m.group(1)) if (m := re.search(r"^        timeout-minutes: (\d+)", st, re.M))
+              else None for st in steps}
+    assert job_limit == 30 and None not in limits.values() and sum(limits.values()) <= job_limit, limits
+    collect = next(v for k, v in limits.items() if k.startswith("name: Collect new runs"))
+    worst = 2 * (ws.ATTEMPT_BUDGET_S + 60) + frun.VC_BUDGET_S  # one 60 s read wait of overshoot per source
+    assert worst <= collect * 60
+    assert next(v for k, v in limits.items() if k.startswith("name: Commit and push")) >= 3
+
+
+def test_w82_5_visual_crossing_requests_share_one_total_deadline():
+    from forecasting import run as frun
+
+    t = [0.0]
+
+    class Resp:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def iter_bytes(self):
+            for _ in range(5):
+                t[0] += 30  # a slow trickle: each chunk within any per-read timeout
+                yield b"x"
+
+    class Client:
+        def stream(self, method, url):
+            return Resp()
+
+    get = frun.bounded_get(Client(), deadline=100.0, monotonic=lambda: t[0])
+    with pytest.raises(TimeoutError):
+        get("https://example.invalid/a")
+    with pytest.raises(TimeoutError):  # budget already used: no further request at all
+        get("https://example.invalid/b")
+
+
+def test_w82_6_stored_archive_can_be_reverified_read_only(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    s3 = FakeS3(steps)
+    ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    before = {p: p.read_bytes() for p in (tmp_path / ws.ROOT).rglob("*") if p.is_file()}
+    rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(s3.get, sleep=lambda s: None))
+    assert rep["checked"] == rep["ok"] == rep["messages"] == 33 and not rep["mismatch"]
+    assert rep["evidence_error"] is None
+    # an archive whose (manifest-consistent) provenance labels disagree with the bytes is reported, never "ok"
+    root = tmp_path / ws.ROOT / "ecmwf"
+    manifest = json.loads((root / "manifest.json").read_text())
+    entry = manifest["runs"][0]
+    log = json.loads(gzip_read(root / entry["evidence"]))
+    u = next(lg for lg in log if lg["field"] == "u10")
+    u["field"] = "v10"
+    raw = json.dumps(log).encode()
+    (root / entry["evidence"]).write_bytes(__import__("gzip").compress(raw))
+    entry["evidence_sha256"] = __import__("hashlib").sha256(raw).hexdigest()
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(s3.get, sleep=lambda s: None), every=1)
+    assert len(rep["mismatch"]) == 1 and "field v10" in rep["mismatch"][0]
+    republished = Republish(steps, {"10u": 1.0}, '"v2"')
+    rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(republished.get, sleep=lambda s: None))
+    assert rep["bytes_changed"] == 3 and rep["ok"] < rep["checked"]  # changed bytes are not "verified"
+    after = {p: p.read_bytes() for p in (tmp_path / ws.ROOT).rglob("*") if p.is_file()}
+    assert set(after) == set(before)  # read-only: no file added or removed
+
+
+@pytest.mark.parametrize("tamper", ["drop_record", "rewrite_record", "table"])
+def test_w82_6_shortened_or_rewritten_evidence_is_never_reported_verified(tmp_path, tamper):
+    """QA 12.12.2026: evidence shortened or rewritten while the manifest stays unchanged must not
+    yield ok == checked; it is reported as an evidence error and no source byte is fetched."""
+    import gzip as _gz
+
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    s3 = FakeS3(steps)
+    ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    root = tmp_path / ws.ROOT / "ecmwf"
+    entry = json.loads((root / "manifest.json").read_text())["runs"][0]
+    log = json.loads(gzip_read(root / entry["evidence"]))
+    if tamper == "drop_record":
+        log.pop(5)  # a valid, shorter evidence JSON; manifest unchanged
+        (root / entry["evidence"]).write_bytes(_gz.compress(json.dumps(log).encode()))
+    elif tamper == "rewrite_record":
+        log[5]["sha256"] = "0" * 64  # same length, rewritten content
+        (root / entry["evidence"]).write_bytes(_gz.compress(json.dumps(log).encode()))
+    else:
+        (root / entry["file"]).write_bytes(_gz.compress(b"point,valid_utc,variable,value\n"))
+    n = s3.requests
+    rep = ws.verify_stored(tmp_path, "ecmwf", RUN, ws.Http(s3.get, sleep=lambda s: None))
+    assert rep["evidence_error"] and rep["ok"] == 0 and rep["checked"] == 0
+    assert s3.requests == n  # nothing fetched from provenance that is not the committed one
+    if tamper == "drop_record":
+        assert "32 records, manifest says 33" in rep["evidence_error"]
+
+
+def test_w82_2_cached_but_no_new_progress_is_a_failure(tmp_path):
+    from forecasting import run as frun
+
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=12).get, sleep=lambda s: None), now, steps)
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    kept = json.loads(part.read_text())["messages"]
+    with pytest.raises(ws.SourceError, match="no progress"):
+        ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=0).get, sleep=lambda s: None),
+                   now + timedelta(hours=1), steps)
+    assert json.loads(part.read_text())["messages"] == kept and json.loads(part.read_text())["attempts"] == 2
+    h1 = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "failed", "error": "x"}], now)
+    h2 = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "failed", "error": "x"}], now)
+    assert h2["sources"]["ecmwf"]["consecutive_failures"] == h1["sources"]["ecmwf"]["consecutive_failures"] + 1
+    assert "last_success" not in h2["sources"]["ecmwf"] and "every source failed in this attempt" in h2["alert"]
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def test_w82_3_budget_bounds_discovery_retries_and_sleeps(tmp_path):
+    steps = (0, 3, 6)
+    clock = Clock()
+
+    def slow503(url, headers):  # every request takes 60 s and is throttled
+        clock.t += 60
+        return 503, b"", {}
+
+    http = ws.Http(slow503, sleep=clock.sleep)
+    with pytest.raises(ws.BudgetExceeded):
+        ws.collect(tmp_path, "ecmwf", http, RUN + timedelta(hours=8), steps, budget_s=300, monotonic=clock.now)
+    assert clock.t <= 300 + 60  # at most one request past the budget, discovery included
+
+
+def test_w82_3_budget_exit_keeps_progress(tmp_path):
+    steps = (0, 3, 6)
+    clock = Clock()
+    s3 = FakeS3(steps)
+
+    def timed(url, headers):
+        clock.t += 10
+        return s3.get(url, headers)
+
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(timed, sleep=clock.sleep), RUN + timedelta(hours=8), steps,
+                     budget_s=200, monotonic=clock.now)
+    assert res["result"] == "partial" and res["new_messages"] > 0 and clock.t <= 200 + 10
+    assert (tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json").exists()
+
+
+def test_stale_partial_cleanup_runs_even_when_nothing_is_due(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    old = tmp_path / ws.ROOT / "ecmwf" / "partial" / "20261101T0000Z.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("{}")
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps)
+    assert res["result"] == "unchanged" and not old.exists()
+
+
+# --- QA W82 residuals (05.12.2026, second review) ----------------------------------------------
+def test_w82_1_missing_etag_in_a_successful_attempt_refuses_the_run(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+
+    class Unversioned(FakeS3):  # every range succeeds, no ETag, object replaced between ranges
+        def get(self, url, headers):
+            st, body, h = super().get(url, headers)
+            if "Range" in headers and url.endswith(".grib2") and headers["Range"] != "bytes=0-0":
+                self.n = getattr(self, "n", 0) + 1
+                if self.n == 2:
+                    self.VALUES = {**self.VALUES, "10v": 99.0}
+            return st, body, {k: v for k, v in h.items() if k != "etag"}
+
+    with pytest.raises(ws.SourceError, match="no progress|ETag"):
+        ws.collect(tmp_path, "ecmwf", ws.Http(Unversioned(steps).get, sleep=lambda s: None), now, steps,
+                   clock=lambda: now)
+    assert ws.available_runs(tmp_path, "ecmwf") == []  # nothing accepted from an unversioned object
+
+
+class SecondFileChanges(FakeS3):
+    """The 3 h file changes after its first range: by 412 (If-Match honoured), by a new ETag that
+    ignores If-Match, or by losing its ETag."""
+
+    def __init__(self, steps, mode):
+        super().__init__(steps)
+        self.mode, self.n = mode, 0
+
+    def get(self, url, headers):
+        target = url == ws.ecmwf_file(RUN, 3, "grib2") and "Range" in headers and headers["Range"] != "bytes=0-0"
+        if target:
+            self.n += 1
+            if self.n >= 2:
+                if self.mode == "412":
+                    return 412, b"", {}
+                st, body, h = super().get(url, {k: v for k, v in headers.items() if k != "If-Match"})
+                if self.mode == "new-etag":
+                    return st, body, {**h, "etag": '"v9"'}
+                return st, body, {k: v for k, v in h.items() if k != "etag"}
+        return super().get(url, headers)
+
+
+@pytest.mark.parametrize("mode", ["412", "new-etag", "no-etag"])
+def test_w82_2_invalidated_new_messages_are_not_progress(tmp_path, mode):
+    from forecasting import run as frun
+
+    steps = (0, 3)
+    now = RUN + timedelta(hours=8)
+    first = ws.collect(tmp_path, "ecmwf", ws.Http(Throttled(steps, ok=11).get, sleep=lambda s: None), now, steps)
+    assert first["result"] == "partial" and first["messages_kept"] == 11  # the whole 0 h file (A)
+    part = tmp_path / ws.ROOT / "ecmwf" / "partial" / f"{RUN:%Y%m%dT%H%MZ}.json"
+    before = json.loads(part.read_text())["messages"]
+    prev = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "stored"}], now)
+    with pytest.raises(ws.SourceError, match="no progress"):
+        ws.collect(tmp_path, "ecmwf", ws.Http(SecondFileChanges(steps, mode).get, sleep=lambda s: None),
+                   now + timedelta(hours=1), steps)
+    assert json.loads(part.read_text())["messages"] == before  # A kept, the invalidated B entry gone
+    h = frun.source_health(tmp_path, [{"source": "ecmwf", "result": "failed", "error": "no progress"}],
+                           now + timedelta(hours=1))
+    assert h["sources"]["ecmwf"]["consecutive_failures"] == 1
+    assert h["sources"]["ecmwf"]["last_success"] == prev["sources"]["ecmwf"]["last_success"]
+
+
+def test_w82_3_slow_trickling_body_is_cut_at_the_total_deadline():
+    import httpx
+
+    clock = Clock()
+
+    def chunks():
+        for _ in range(100):
+            clock.t += 20  # each chunk arrives within any read timeout, but the total keeps growing
+            yield b"x" * 10
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(206, content=chunks()))
+    with httpx.Client(transport=transport) as client:
+        http = ws.Http(lambda u, h: (0, b"", {}), sleep=clock.sleep, deadline=100.0, monotonic=clock.now)
+        http.get = ws.stream_get(client, lambda: http)
+        with pytest.raises(ws.BudgetExceeded):
+            http.fetch("https://example.invalid/f.grib2", (0, 999))
+    assert clock.t <= 100 + 20  # at most one chunk wait past the deadline
