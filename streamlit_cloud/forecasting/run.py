@@ -429,18 +429,57 @@ def _day_ahead_report(ev: Path, H, sel: dict, top: list[str], rep: dict, recs: l
 
 
 def cmd_day_ahead_issue(data_dir: Path, out: Path, now: datetime,
-                        clock=lambda: datetime.now(UTC).replace(microsecond=0)) -> dict:
-    """LIVE Day-Ahead issue (append-only day_ahead/live ledger). Only the gated workflow
-    forecast-day-ahead.yml calls this (repository variable DAY_AHEAD_ENABLED, off by default)."""
-    from forecasting import day_ahead as da, mlmodels, tournament, weather_points
+                        clock=lambda: datetime.now(UTC).replace(microsecond=0), environ: dict | None = None) -> dict:
+    """LIVE Day-Ahead issue, SEALED (commit-reveal, forecasting/day_ahead_seal.py): the public
+    forecast-data branch receives the commitment and the encrypted forecast only; MW values are
+    revealed after the delivery day. Fails closed without the DAY_AHEAD_SEAL_KEY secret. Only the
+    gated workflow forecast-day-ahead.yml calls this (DAY_AHEAD_ENABLED, off by default)."""
+    import os
 
+    from forecasting import day_ahead as da, day_ahead_seal as ds, mlmodels, tournament, weather_points
+
+    env = os.environ if environ is None else environ
+    master = ds.load_master(env)
+    if master is None:  # before any computation: nothing is written
+        return {"result": "refused_no_key", "detail": f"{ds.KEY_ENV} is not set; nothing was written"}
+    if (out / ds.SEALED / f"{(pd.Timestamp(now).tz_convert(da.TZ).date() + timedelta(days=1)).isoformat()}.json").exists():
+        return {"result": "already_issued"}
     obs = load_obs(data_dir, now.date(), EVAL_DAYS)
     runs, load, _ = weather_points.icon_source(out, data_dir)
     weather = tournament.weather_features(runs, load, ("east",)) if runs else None
     gse = [m for m in (mlmodels.RidgeLags(), mlmodels.Xgb(), mlmodels.Lgbm(), mlmodels.CatBoost())
            if m.status() == "available"]
     wx = [m for m in [*gse, mlmodels.PowerCurve()] if m.status() == "available"] if weather else []
-    return da.issue_live(obs, out, now, clock, gse, wx, weather, runs, "icon_openmeteo")
+    prepared = da.prepare_live(obs, now, clock, gse, wx, weather, runs, "icon_openmeteo")
+    provenance = {"code_sha": env.get("GITHUB_SHA", "local"), "workflow_run_id": env.get("GITHUB_RUN_ID"),
+                  "data_branch_commit": env.get("DATA_COMMIT"),
+                  "actuals": f"data branch gse/ (GSE 3-minute export), last {EVAL_DAYS} days, hourly means of complete hours",
+                  "weather_source": "icon_openmeteo (as-of run in each model's weather field)",
+                  "libraries": _library_versions(), "lookback_days": EVAL_DAYS}
+    return ds.seal(prepared, out, master, provenance)
+
+
+def _library_versions() -> dict:
+    from importlib import metadata
+
+    out = {}
+    for name in ("numpy", "pandas", "scikit-learn", "xgboost", "lightgbm", "catboost", "cryptography"):
+        try:
+            out[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            out[name] = None
+    return out
+
+
+def cmd_day_ahead_reveal(out: Path, now: datetime, environ: dict | None = None) -> dict:
+    """Reveal sealed Day-Ahead forecasts whose delivery day has ended (gated workflow only)."""
+    import os
+
+    from forecasting import day_ahead_seal as ds
+
+    rep = ds.reveal(out, ds.load_master(os.environ if environ is None else environ), now)
+    rep["verify"] = ds.verify(out, now)
+    return rep
 
 
 OPENSTEF_ISSUE_EVERY = timedelta(hours=5)  # workflow runs every 6 h
@@ -638,6 +677,14 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "verify-sources":  # read-only re-check of the stored archive; writes nothing
         print(json.dumps(cmd_verify_sources(a.out_dir, a.runs, a.every)))
         return 0
+    if a.cmd in ("day-ahead-reveal", "day-ahead-verify"):  # commit-reveal; verify needs no key
+        from forecasting import day_ahead_seal as ds
+
+        rep = cmd_day_ahead_reveal(a.out_dir, now) if a.cmd == "day-ahead-reveal" else ds.verify(a.out_dir, now)
+        print(json.dumps(rep, default=str))
+        ok = (rep.get("verify") or rep).get("ok", True)
+        refused = any(d["result"] in ("refused", "key_mismatch") for d in rep.get("days", []) if "result" in d)
+        return 0 if ok and not refused else 2
     if a.cmd != "sources" and a.data_dir is None:
         ap.error("--data-dir is required")
     if a.cmd == "sources":
@@ -657,6 +704,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         result = {"issue": cmd_issue, "backtest": cmd_backtest}[a.cmd](a.data_dir, a.out_dir, now)
     print(json.dumps(result, default=str))
+    if a.cmd == "day-ahead-issue" and result.get("result") == "refused_no_key":
+        print("ALERT: DAY_AHEAD_SEAL_KEY is not set; no Day-Ahead forecast was issued", file=sys.stderr)
+        return 2
     if a.cmd == "openstef" and result.get("failed"):
         print("ALERT: OpenSTEF issue produced no forecast records", file=sys.stderr)
         return 2  # the workflow still commits the attempt status, then the run is marked failed
