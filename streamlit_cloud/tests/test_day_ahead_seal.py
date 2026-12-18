@@ -176,7 +176,7 @@ def test_verify_flags_live_records_without_commitment_and_overdue_reveals(tmp_pa
     o = obs_from(wind(10))
     da.issue_live(o, tmp_path, ISSUE, lambda: ISSUE, [], [], None, None, None)  # plaintext, never sealed
     v = ds.verify(tmp_path, REVEAL_AT)
-    assert not v["ok"] and v["unsealed_live_records"] == 2
+    assert not v["ok"] and v["unverified_live_records"] == 2
     other = tmp_path / "o"
     issue(other)
     v = ds.verify(other, REVEAL_AT + timedelta(hours=49))
@@ -301,3 +301,159 @@ def test_workflow_stays_off_and_seals_instead_of_publishing():
 
     assert mwmodel.PUBLISH_FORECAST is False
     assert "cryptography==50.0.2" in (ROOT / "streamlit_cloud/forecast-ml-requirements.txt").read_text()
+
+
+# ------------------------------------------------------------------ QA W83-2: public verifier boundary
+def _ledger_line(out, rec):
+    path = out / da.LEDGER / "2026-11.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as fh:
+        fh.write(json.dumps(rec, sort_keys=True) + "\n")
+
+
+def _fake_record(out):
+    s = json.loads(sealed_path(out).read_text())
+    m = s["models"][0]
+    return {"contract": "day-ahead/1", "kind": "live", "forecast_id": m["forecast_id"], "model_id": m["model_id"],
+            "issued_at_utc": s["issued_at_utc"], "target_date": TARGET, "timing": "on_time",
+            "hours": [{"start_utc": h, "mw": 9999.0} for h in s["target_hours_utc"]]}
+
+
+def test_w83_2_ledger_record_with_a_sealed_id_before_reveal_is_rejected(tmp_path):
+    issue(tmp_path)
+    assert ds.verify(tmp_path, ISSUE)["ok"]  # positive control: sealed only
+    _ledger_line(tmp_path, _fake_record(tmp_path))  # uses a publicly visible forecast_id
+    v = ds.verify(tmp_path, ISSUE)
+    assert not v["ok"] and v["unverified_live_records"] == 1 and v["days"][0]["state"] == "failed"
+    assert "before its reveal time" in v["days"][0]["detail"]
+    before = files(tmp_path)
+    rep = ds.reveal(tmp_path, MASTER, REVEAL_AT)  # the genuine reveal never accepts or overwrites it
+    assert rep["days"][0]["result"] == "refused" and "different records" in rep["days"][0]["detail"]
+    assert files(tmp_path) == before
+
+
+@pytest.mark.parametrize("early", ["key", "plaintext"])
+def test_w83_2_key_or_plaintext_published_early_fails(tmp_path, early):
+    issue(tmp_path)
+    if early == "key":
+        (tmp_path / ds.KEYS).mkdir(parents=True)
+        (tmp_path / ds.KEYS / f"{TARGET}.json").write_text(json.dumps({"day_key_hex": ds.day_key(MASTER, TARGET).hex()}))
+    else:
+        s = json.loads(sealed_path(tmp_path).read_text())
+        (tmp_path / ds.REVEALED).mkdir(parents=True)
+        (tmp_path / ds.REVEALED / f"{TARGET}.json").write_bytes(ds._open(s, ds.day_key(MASTER, TARGET)))
+    v = ds.verify(tmp_path, ISSUE + timedelta(hours=1))
+    assert not v["ok"] and "before its reveal time" in v["days"][0]["detail"]
+    if early == "key":  # still an orphan after the reveal time, without the plaintext
+        v = ds.verify(tmp_path, REVEAL_AT)
+        assert not v["ok"] and "without the revealed plaintext" in v["days"][0]["detail"]
+
+
+def test_w83_2_after_reveal_ledger_must_match_exactly_once(tmp_path):
+    issue(tmp_path)
+    ds.reveal(tmp_path, MASTER, REVEAL_AT)
+    assert ds.verify(tmp_path, REVEAL_AT)["ok"]
+    led = next((tmp_path / da.LEDGER).glob("*.jsonl"))
+    good = led.read_text()
+    first, second = good.splitlines()
+    led.write_text(first + "\n")  # missing record: partial reveal, reported
+    v = ds.verify(tmp_path, REVEAL_AT)
+    assert not v["ok"] and "partial reveal" in v["problems"][0]
+    assert ds.reveal(tmp_path, None, REVEAL_AT)["days"][0]["result"] == "completed"  # explicit, idempotent recovery
+    assert ds.verify(tmp_path, REVEAL_AT)["ok"]
+    led.write_text(good + second + "\n")  # identical duplicate
+    v = ds.verify(tmp_path, REVEAL_AT)
+    assert not v["ok"] and "appears 2 times" in v["problems"][0]
+    bad = json.loads(second)
+    bad["hours"][0]["mw"] += 1.0
+    led.write_text(good + json.dumps(bad, sort_keys=True) + "\n")  # conflicting duplicate: never collapsed
+    v = ds.verify(tmp_path, REVEAL_AT)
+    assert not v["ok"] and "conflicting content" in v["problems"][0]
+
+
+def test_w83_2_plaintext_without_key_is_partial_and_completed_by_reveal(tmp_path):
+    issue(tmp_path)
+    ds.reveal(tmp_path, MASTER, REVEAL_AT)
+    (tmp_path / ds.KEYS / f"{TARGET}.json").unlink()
+    v = ds.verify(tmp_path, REVEAL_AT)
+    assert not v["ok"] and "day key missing" in v["days"][0]["detail"]
+    assert ds.reveal(tmp_path, MASTER, REVEAL_AT)["days"][0]["result"] == "revealed"
+    assert ds.verify(tmp_path, REVEAL_AT)["ok"]
+
+
+# ------------------------------------------------------------------ QA W83-1: real CLI entry points
+import os  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+
+APP = ROOT / "streamlit_cloud"
+
+
+def cli(*args, key=None):
+    env = {k: v for k, v in os.environ.items() if k != ds.KEY_ENV}
+    if key is not None:
+        env[ds.KEY_ENV] = key
+    p = subprocess.run([sys.executable, "-W", "ignore", "-m", "forecasting.run", *map(str, args)], cwd=APP, env=env,
+                       capture_output=True, text=True, timeout=300)
+    assert "invalid choice" not in p.stderr, p.stderr
+    return p.returncode, json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_w83_1_reveal_and_verify_commands_parse_on_an_empty_archive(tmp_path):
+    rc, rep = cli("day-ahead-reveal", "--out-dir", tmp_path)
+    assert rc == 0 and rep["result"] == "reveal" and rep["verify"]["ok"]
+    rc, rep = cli("day-ahead-verify", "--out-dir", tmp_path)
+    assert rc == 0 and rep["ok"] and rep["days"] == []
+
+
+def test_w83_1_cli_paths_due_wrong_key_missing_key_tampered_and_verified(tmp_path):
+    due = tmp_path / "due"
+    issue(due)  # delivery day 09.11.2026 is long over at the real clock
+    rc, rep = cli("day-ahead-reveal", "--out-dir", due)  # no key: nothing revealed, overdue reported
+    assert rc == 2 and rep["days"][0]["result"] == "no_key" and not rep["verify"]["ok"]
+    rc, rep = cli("day-ahead-reveal", "--out-dir", due, key=OTHER.hex())
+    assert rc == 2 and rep["days"][0]["result"] == "key_mismatch"
+    bad = tmp_path / "bad"
+    issue(bad)
+    s = json.loads(sealed_path(bad).read_text())
+    s["commitment_sha256"] = "0" * 64
+    sealed_path(bad).write_text(json.dumps(s))
+    rc, rep = cli("day-ahead-reveal", "--out-dir", bad, key=MASTER.hex())
+    assert rc == 2 and rep["days"][0]["result"] == "refused" and not (bad / ds.REVEALED).exists()
+    rc, rep = cli("day-ahead-reveal", "--out-dir", due, key=MASTER.hex())
+    assert rc == 0 and rep["days"][0]["result"] == "revealed" and rep["verify"]["ok"]
+    rc, rep = cli("day-ahead-verify", "--out-dir", due)
+    assert rc == 0 and rep["ok"] and rep["days"][0]["state"] == "verified"
+
+
+def test_w83_1_cli_not_due_reveals_nothing(tmp_path):
+    shift = timedelta(days=4000)  # a delivery day far in the future at the real clock
+    o = obs_from(wind(10))
+    o.index = o.index + shift
+    ds.seal(prepared(ISSUE + shift, o=o), tmp_path, MASTER, PROV)
+    before = files(tmp_path)
+    rc, rep = cli("day-ahead-reveal", "--out-dir", tmp_path, key=MASTER.hex())
+    assert rc == 0 and rep["days"][0]["result"] == "not_yet" and files(tmp_path) == before
+
+
+def test_w83_1_cli_issue_without_key_fails_visibly_and_writes_nothing(tmp_path):
+    (tmp_path / "data").mkdir()
+    rc, rep = cli("day-ahead-issue", "--data-dir", tmp_path / "data", "--out-dir", tmp_path / "out")
+    assert rc == 2 and rep["result"] == "refused_no_key" and not (tmp_path / "out").exists()
+
+
+def test_w83_1_workflow_reveal_then_issue_steps_execute_offline(tmp_path):
+    """The exact `run:` lines of the workflow's Reveal and Issue steps, in order, against empty
+    temporary directories and a TEST key (no real secret, no workflow activation)."""
+    wf = (ROOT / ".github/workflows/forecast-day-ahead.yml").read_text(encoding="utf-8")
+    runs = [ln.split("run: ", 1)[1] for ln in wf.splitlines() if "-m forecasting.run day-ahead-" in ln]
+    assert [r.split()[5] for r in runs] == ["day-ahead-reveal", "day-ahead-issue"]  # reveal first, then issue
+    (tmp_path / "data").mkdir()
+    (tmp_path / "out").mkdir()
+    for cmd in runs:
+        args = cmd.replace("../../venv/bin/python", "").replace("../../out", str(tmp_path / "out")) \
+                  .replace("../../data", str(tmp_path / "data")).split()
+        assert args[:3] == ["-W", "ignore", "-m"]
+        rc, rep = cli(*args[4:], key=MASTER.hex())
+        assert rc == 0, rep
+    assert rep["result"] in ("not_due", "no_recent_complete_hour")  # no GSE data in the empty fixture

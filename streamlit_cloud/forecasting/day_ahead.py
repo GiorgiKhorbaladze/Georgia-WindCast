@@ -27,9 +27,11 @@ Limits stated explicitly (QA W81, 04.12.2026):
   simulated issue (late backfill or a revision is possible). Weather inputs ARE as-of (run and
   retrieval time both checked). Live issues use the data actually held at issue time.
 * Storage is not private: the forecast-data branch of this repository is public. Backtest
-  evaluation files (past hours) are written there by the daily tournament job, and if the owner
-  enables DAY_AHEAD_ENABLED the live ledger appends next-day hourly MW there in plain text.
-  PUBLISH_FORECAST only controls the website.
+  evaluation files (past hours) are written there by the daily tournament job. Live issues are
+  SEALED (forecasting/day_ahead_seal.py, commit-reveal): at issue only a header without MW values,
+  the SHA-256 commitment and the encrypted forecast are written there; the MW values reach the
+  live ledger only after the delivery day has ended. The recorded issue time is the real one
+  (scheduled 12:00 Tbilisi, later if the run was late). PUBLISH_FORECAST only controls the website.
 """
 
 from __future__ import annotations

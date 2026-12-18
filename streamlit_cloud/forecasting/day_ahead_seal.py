@@ -198,6 +198,14 @@ def _check_plaintext(sealed: dict, plaintext: bytes) -> list[dict]:
     return recs
 
 
+def _ledger_conflicts(out_dir: Path, recs: list[dict]) -> str | None:
+    """A ledger record that already exists for one of these forecast_ids with different content
+    (written without a reveal): never accepted, never overwritten; the day is refused."""
+    want = {r["forecast_id"]: ledger_record(r) for r in recs}
+    bad = sorted({r["forecast_id"] for r in da.read_ledger(out_dir) if r["forecast_id"] in want and r != want[r["forecast_id"]]})
+    return f"ledger already holds different records for {', '.join(bad)}" if bad else None
+
+
 def reveal(out_dir: Path, master: bytes | None, now: datetime) -> dict:
     """Reveal every sealed day whose delivery day has ended. Idempotent; refuses on any mismatch and
     then writes nothing for that day (the sealed file is never altered or replaced)."""
@@ -213,6 +221,10 @@ def reveal(out_dir: Path, master: bytes | None, now: datetime) -> dict:
         if rev.exists() and keyf.exists():
             # finish a reveal interrupted after the plaintext and key were written (ledger is idempotent)
             recs = _check_plaintext(sealed, rev.read_bytes())
+            clash = _ledger_conflicts(out_dir, recs)
+            if clash:
+                results.append({"target_date": target, "result": "refused", "detail": clash})
+                continue
             n = da.append_ledger(out_dir, [ledger_record(r) for r in recs])
             results.append({"target_date": target, "result": "already_revealed" if n == 0 else "completed",
                             "records": n})
@@ -228,6 +240,9 @@ def reveal(out_dir: Path, master: bytes | None, now: datetime) -> dict:
         try:
             plaintext = _open(sealed, k)
             recs = _check_plaintext(sealed, plaintext)
+            clash = _ledger_conflicts(out_dir, recs)
+            if clash:
+                raise SealError(clash)
         except SealError as exc:
             results.append({"target_date": target, "result": "refused", "detail": str(exc)})
             continue
@@ -245,39 +260,72 @@ def reveal(out_dir: Path, master: bytes | None, now: datetime) -> dict:
 
 # ----------------------------------------------------------------------------- public verification
 def verify(out_dir: Path, now: datetime, overdue_after: timedelta = timedelta(hours=48)) -> dict:
-    """What anyone can check WITHOUT the master key. ``ok`` is False on any mismatch."""
+    """What anyone can check WITHOUT the master key. ``ok`` is False on any of:
+
+    * a revealed plaintext, day key or ledger record of a day BEFORE its reveal time (premature);
+    * a day key without a revealed plaintext, a plaintext without its key, or a revealed day
+      whose ledger records are missing (partial reveal: reported, completed by the next reveal);
+    * a revealed plaintext that does not hash to the commitment or that the published key does
+      not decrypt to, or any ledger record that differs from the revealed plaintext;
+    * a live ledger record that does not belong to a successfully verified revealed day (a header
+      listing its forecast_id is NOT enough), or the same forecast_id more than once;
+    * a sealed day still unrevealed ``overdue_after`` after its reveal time."""
     now_ts = pd.Timestamp(now)
     problems, days = [], []
-    sealed_ids = set()
+    lines = da.read_ledger(out_dir)
+    by_id: dict[str, list[dict]] = {}
+    for r in lines:
+        by_id.setdefault(r["forecast_id"], []).append(r)
+    for fid, rs in by_id.items():
+        if len(rs) > 1:
+            problems.append(f"forecast_id {fid} appears {len(rs)} times in the live ledger"
+                            + ("" if all(x == rs[0] for x in rs) else " with conflicting content"))
+    verified_ids: set[str] = set()
     for path in sorted((out_dir / SEALED).glob("*.json")):
         sealed = json.loads(path.read_text(encoding="utf-8"))
         target = sealed["target_date"]
-        sealed_ids |= {m["forecast_id"] for m in sealed["models"]}
+        ids = [m["forecast_id"] for m in sealed["models"]]
         rev, keyf = out_dir / REVEALED / f"{target}.json", out_dir / KEYS / f"{target}.json"
+        allowed = pd.Timestamp(sealed["reveal_not_before_utc"])
+        in_ledger = [fid for fid in ids if fid in by_id]
+        day_problems = []
+        if now_ts < allowed and (rev.exists() or keyf.exists() or in_ledger):
+            day_problems.append("published before its reveal time "
+                                + ", ".join(n for n, x in (("plaintext", rev.exists()), ("day key", keyf.exists()),
+                                                           ("ledger records", bool(in_ledger))) if x))
         if not rev.exists():
-            due = now_ts >= pd.Timestamp(sealed["reveal_not_before_utc"]) + pd.Timedelta(overdue_after)
-            days.append({"target_date": target, "state": "overdue" if due else "sealed"})
-            if due:
-                problems.append(f"{target}: not revealed {overdue_after} after the delivery day")
-            continue
-        try:
-            plaintext = rev.read_bytes()
-            recs = _check_plaintext(sealed, plaintext)
             if keyf.exists():
+                day_problems.append("day key published without the revealed plaintext")
+            if in_ledger:
+                day_problems.append(f"{len(in_ledger)} ledger records without a revealed plaintext")
+            overdue = now_ts >= allowed + pd.Timedelta(overdue_after)
+            state = "failed" if day_problems else ("overdue" if overdue else "sealed")
+            if overdue:
+                day_problems.append(f"not revealed {overdue_after} after its reveal time")
+        else:
+            try:
+                plaintext = rev.read_bytes()
+                recs = _check_plaintext(sealed, plaintext)
+                if not keyf.exists():
+                    raise SealError("partial reveal: plaintext published, day key missing")
                 k = bytes.fromhex(json.loads(keyf.read_text(encoding="utf-8"))["day_key_hex"])
                 if _open(sealed, k) != plaintext:
                     raise SealError("decrypted ciphertext differs from the revealed plaintext")
+                for r in recs:
+                    got = by_id.get(r["forecast_id"], [])
+                    if not got:
+                        raise SealError(f"partial reveal: ledger record {r['forecast_id']} missing")
+                    if any(x != ledger_record(r) for x in got):
+                        raise SealError(f"ledger record {r['forecast_id']} differs from the revealed plaintext")
+            except (SealError, ValueError, KeyError) as exc:
+                day_problems.append(str(exc))
             else:
-                raise SealError("day key not published")
-            ledger = {r["forecast_id"]: r for r in da.read_ledger(out_dir)}
-            for r in recs:
-                if ledger.get(r["forecast_id"]) != ledger_record(r):
-                    raise SealError(f"ledger record {r['forecast_id']} differs from the revealed plaintext")
-            days.append({"target_date": target, "state": "verified"})
-        except (SealError, ValueError, KeyError) as exc:
-            days.append({"target_date": target, "state": "failed", "detail": str(exc)})
-            problems.append(f"{target}: {exc}")
-    unsealed = [r["forecast_id"] for r in da.read_ledger(out_dir) if r.get("kind") == "live" and r["forecast_id"] not in sealed_ids]
-    if unsealed:
-        problems.append(f"{len(unsealed)} live ledger records without a sealed commitment")
-    return {"ok": not problems, "problems": problems, "days": days, "unsealed_live_records": len(unsealed)}
+                if not day_problems:
+                    verified_ids |= set(ids)
+            state = "failed" if day_problems else "verified"
+        days.append({"target_date": target, "state": state, **({"detail": "; ".join(day_problems)} if day_problems else {})})
+        problems += [f"{target}: {p}" for p in day_problems]
+    unverified = sorted({r["forecast_id"] for r in lines if r.get("kind") == "live"} - verified_ids)
+    if unverified:
+        problems.append(f"{len(unverified)} live ledger records not backed by a verified revealed commitment")
+    return {"ok": not problems, "problems": problems, "days": days, "unverified_live_records": len(unverified)}

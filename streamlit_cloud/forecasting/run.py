@@ -658,7 +658,8 @@ def cmd_weather(data_dir: Path, out: Path, now: datetime) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["issue", "backtest", "evaluate", "weather", "sources", "tournament", "vc-reserve",
-                                    "openstef", "day-ahead", "day-ahead-issue", "verify-sources"])
+                                    "openstef", "day-ahead", "day-ahead-issue", "day-ahead-reveal", "day-ahead-verify",
+                                    "verify-sources"])
     ap.add_argument("--data-dir", type=Path)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--force", action="store_true", help="evaluate even if the last run is recent")

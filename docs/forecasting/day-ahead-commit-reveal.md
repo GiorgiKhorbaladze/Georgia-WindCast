@@ -11,7 +11,7 @@ Status: **prepared, not active**. Nothing runs until the owner, after independen
 
 Live Day-Ahead forecasts (contract `day-ahead/1`: issue at 12:00 Asia/Tbilisi, 24 hourly MW values for the next local day) must meet four conditions:
 
-1. **Fixed at issue and provably unaltered later.** Evaluation must use exactly what was issued.
+1. **Fixed at its recorded issue time and provably unaltered later.** The issue time is scheduled for 12:00 Tbilisi; a late run keeps its later, real time. Evaluation must use exactly what was issued.
 2. **Not public before the delivery day has ended.** No MW value for a future hour may appear on the public `forecast-data` branch.
 3. **No private repository and no paid service.** This is a standing owner rule.
 4. **Verifiable by anyone.** After the reveal, verification needs no secret.
@@ -83,14 +83,18 @@ The reveal runs only when `now >= reveal_not_before` (end of the delivery day + 
 
 ### Public verification
 
-`python -m forecasting.run day-ahead-verify --out-dir <forecast-data>` needs no secret. It checks:
-- that the revealed plaintext hashes to the commitment;
-- that the published day key decrypts the ciphertext to exactly that plaintext;
-- that the ledger equals the plaintext;
-- that no live ledger record lacks a commitment;
-- that no day is overdue (sealed but not revealed 48 h after its end).
+`python -m forecasting.run day-ahead-verify --out-dir <forecast-data>` needs no secret. `ok` is false if any of these holds:
 
-The reveal step runs `verify` too.
+- **Premature publication.** A plaintext, day key or ledger record of a day exists before its `reveal_not_before_utc`.
+- **Partial reveal.** A day key exists without the plaintext, a plaintext without its key, or a revealed day lacks ledger records. The state is reported, and the next reveal completes it idempotently.
+- **Mismatch.** The revealed plaintext does not hash to the commitment, the published key does not decrypt the ciphertext to exactly that plaintext, or a ledger record differs from it.
+- **Unbacked record.** A live ledger record does not belong to a successfully verified revealed day. A sealed header listing its `forecast_id` is not enough.
+- **Duplicate record.** A `forecast_id` occurs more than once; conflicting duplicates are reported as such and never collapsed.
+- **Overdue reveal.** A day is still unrevealed 48 h after its reveal time.
+
+A reveal also refuses a day if the ledger already holds a different record for one of its `forecast_id`s. Such a record is never accepted or overwritten.
+
+The reveal step runs `verify` too. The commands exit with code 2 on any refusal or failed verification, so the workflow run fails visibly.
 
 ## Failure cases (each has a test in `streamlit_cloud/tests/test_day_ahead_seal.py`)
 
