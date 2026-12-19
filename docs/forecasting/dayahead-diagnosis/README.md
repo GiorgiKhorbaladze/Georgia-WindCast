@@ -38,7 +38,7 @@ Scripts in this folder, run with `PYTHONPATH=streamlit_cloud`:
 
 **E1. Selection effect.** Selecting hours by the observed high actual makes any imperfect forecast look low. Where the forecast itself is high, it is nearly unbiased. The real deficit is in forecasts of 100-150 MW that turned into actuals near 165 MW.
 
-**E2. NWP wind is not the driver.** In the >150 MW hours, the issue-time ICON hub wind (10.67 m/s) equals the near-target ICON run (10.64 m/s), and 37% of those hours were forecast lower. The exception is 14.12, where the issue wind was 9.0 m/s against 10.9 m/s near target.
+**E2. Consistency check on NWP wind (not a causal exclusion).** In the >150 MW hours, the issue-time ICON hub wind (10.67 m/s) equals the near-target ICON run (10.64 m/s), and 37% of those hours were forecast lower. The exception is 14.12, where the issue wind was 9.0 m/s against 10.9 m/s near target. Both are ICON runs, not measured hub-height wind. Agreement between two runs of one model cannot rule out shared bias, spatial representativeness or hourly errors that cancel in the mean, so weather error stays **unresolved**.
 
 **E3. Fleet output at the same wind changed over time.** Actual MW for near-target ICON hub wind ≥ 12 m/s:
 
@@ -146,6 +146,11 @@ This is **consistent with** reduced wind injection during the planned windows. I
   - `excl_planned`: the planned hours;
   - `excl_pm1h`: the planned hours ±1 h;
   - `excl_days`: all hours of every restriction day.
+- **Training window (QA W84-1).** Every variant keeps the baseline's 21-day boundary. That boundary is computed from the unmasked training rows, and the mask is applied inside it. The clip bound is the unmasked training maximum, as in the baseline.
+  - **Fixture check:** with constant wind, MW equal to the day of month and 24-30.11 excluded, the baseline predicts 20.0 MW. Exclusion inside the frozen window predicts 16.5 MW, and the earliest training row is 10.11.
+  - A no-exclusion variant equals the baseline.
+  - The evaluation-hour keys are identical across variants: 528, with 0 fallbacks.
+  - The earlier combined intervention (mask first, then recompute the window) is kept as `excl_days_shifted`. On these data, its predictions are identical to `excl_days` (maximum difference 0.0 MW), so the boundary did not move for any issue here. All figures below are unchanged by the fix.
 
 | Segment | Hours | full MAE / bias | excl_planned | excl_pm1h | excl_days |
 |---|---:|---|---|---|---|
@@ -180,18 +185,16 @@ On the same 206 h:
 The conclusion does not change: excluding restriction labels from training gives no robust gain.
 
 **Reading.**
-1. **Restricted labels explain a minority of the high-generation underprediction.**
-   - Excluding them reduces the high-hour bias by about 7-14 MW.
-   - About -61 MW remains on target days up to 07.12.
-   - The overall MAE change is not distinguishable from zero.
-2. **Excluding whole restriction days makes results much worse.**
-   - The 21-day window then falls back on early-November hours, when the fleet produced even less at the same wind.
-   - This supports the fleet-regime explanation (Ruisi's phased commissioning) as the dominant cause.
-   - Restriction hours inside the evaluation would lower the actuals, which would produce overprediction, not the observed underprediction.
-3. **Ruisi's phased commissioning cannot be separated plant by plant with the national series.**
+These are consistency checks, not causal attribution. A non-significant ablation does not attribute the bias.
+1. **Excluding the tagged hours moves the high-hour bias by about 7-14 MW, but MAE does not change significantly.** About -61 MW of bias remains on target days up to 07.12. The actual contribution of restrictions is **unresolved**, because the tags are incomplete planned windows and no implemented or plant-availability record is available.
+2. **`excl_days` is a sample-depletion artefact, not regime evidence.**
+   - The frozen window retains so few windy hours that the isotonic curve's ceiling collapses: the maximum daily forecast is 30-34 MW on 29.11-02.12, against 117-129 MW for `full`.
+   - An earlier version of this section read it as support for a fleet-regime cause. That reading is withdrawn.
+   - Restricted hours inside the evaluation would lower the actuals and so push toward overprediction. The observed sign is underprediction.
+3. **Ruisi's phased commissioning stays a hypothesis.** It cannot be separated plant by plant with the national series.
    - Untagged hours on 17-23.11 still ran at 0.77 of the December curve (19 h, a small sample).
    - Untagged hours on 24-30.11 ran at 1.06, and all hours on 01-07.12 at 1.04.
-   - This is a fleet-level step change. A capacity or availability record is needed to attribute it.
+   - This is consistent with a fleet-level step change, but not proof of one. A capacity or availability record is needed to attribute it.
 
 **Decision.**
 - The serving model is unchanged. The best variant (`excl_pm1h`) is not a robust improvement.

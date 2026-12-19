@@ -5,7 +5,7 @@ W = P.pivot_table(index=["target_date","start_utc","a","tag0","tag1"], columns="
 print("test days", W.target_date.min(), W.target_date.max(), W.target_date.nunique(), "hours", len(W), "tag0 in test", W.tag0.sum(), "tag1", W.tag1.sum())
 E = W[~W.tag1]
 print("eval set (not tagged ±1h):", len(E), "h,", E.target_date.nunique(), "days")
-V = ["full","excl_planned","excl_pm1h","excl_days"]
+V = ["full","excl_planned","excl_pm1h","excl_days","excl_days_shifted"]
 def seg(name, m):
     s = E[m]; out = [name, len(s), s.target_date.nunique()]
     for v in V: e = s[v]-s.a; out += [round(e.abs().mean(),1), round(e.mean(),1)]

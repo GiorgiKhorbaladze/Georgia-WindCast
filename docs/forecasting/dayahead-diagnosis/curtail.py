@@ -29,16 +29,47 @@ for d in cdays:
     TAGD |= set(pd.date_range(pd.Timestamp(d, tz="Asia/Tbilisi"), periods=24, freq="h").tz_convert("UTC"))
 
 class PCx(ML.PowerCurve):
-    def __init__(self, name, excl):
-        super().__init__(); self.model_id = name; self.excl = excl
+    """Eligibility mask applied INSIDE the frozen pre-exclusion window (QA W84-1): the 21-day boundary
+    is computed from the unmasked training rows, exactly as the baseline, and the clip bound uses the
+    unmasked training maximum (same as the baseline). Excluding recent hours can never admit older rows.
+    shift=True reproduces the earlier, combined intervention (mask first, window recomputed after)."""
+    def __init__(self, name, excl, shift=False):
+        super().__init__(); self.model_id = name; self.excl = excl or set(); self.shift = shift
+        self.fallbacks = 0; self.earliest = []
     def fit_predict(self, train, test, feats, horizon, y):
-        if self.excl:
-            train = train[~train["target_start"].isin(self.excl)]
-        return super().fit_predict(train, test, feats, horizon, y)
+        from forecasting.tournament import WX_PRIMARY
+        if self.shift:
+            return super().fit_predict(train[~train["target_start"].isin(self.excl)], test, feats, horizon, y)
+        start = train["target_start"].max() - pd.Timedelta(days=self.RECENT_DAYS)
+        tr = train[(train["target_start"] > start) & train[WX_PRIMARY].notna()]
+        tr = tr[~tr["target_start"].isin(self.excl)]
+        if len(tr) < 48:
+            self.fallbacks += 1
+            raise ML.InsufficientData("fewer than 48 eligible rows in the frozen window")
+        self.earliest.append(tr["target_start"].min())
+        knots, values = ML.isotonic(tr[WX_PRIMARY].to_numpy(float), tr["y"].to_numpy(float))
+        return ML._clip(np.interp(test[WX_PRIMARY].to_numpy(float), knots, values), train)
+
+def _fixture():
+    """QA W84-1 synthetic fixture: 1-30.11 hourly, wind 10 m/s, MW = day of month; exclude 24-30.11."""
+    from forecasting.tournament import WX_PRIMARY
+    t = pd.date_range("2026-11-01", "2026-12-01", freq="h", tz="UTC", inclusive="left")
+    tr = pd.DataFrame({"target_start": t, WX_PRIMARY: 10.0, "y": t.day.astype(float)})
+    te = pd.DataFrame({WX_PRIMARY: [10.0]})
+    ex = set(t[t.day >= 24])
+    base = ML.PowerCurve().fit_predict(tr, te, [WX_PRIMARY], 24, None)[0]
+    m0 = PCx("f0", None); assert m0.fit_predict(tr, te, [WX_PRIMARY], 24, None)[0] == base  # (3)
+    m1 = PCx("f1", ex); p1 = m1.fit_predict(tr, te, [WX_PRIMARY], 24, None)[0]
+    assert m1.earliest[0] >= pd.Timestamp("2026-11-10", tz="UTC"), m1.earliest  # (1), (2)
+    print(f"fixture: baseline {base:.1f}, frozen-window exclusion {p1:.1f}, earliest {m1.earliest[0]}")
+_fixture()
 
 rows = []
-for name, ex in (("full", None), ("excl_planned", TAG0), ("excl_pm1h", TAG1), ("excl_days", TAGD)):
-    fc, _ = da.backtest(obs, [], [PCx(name, ex)], wx, runs, "icon_openmeteo")
+models = {}
+for name, ex, sh in (("full", None, False), ("excl_planned", TAG0, False), ("excl_pm1h", TAG1, False),
+                     ("excl_days", TAGD, False), ("excl_days_shifted", TAGD, True)):
+    models[name] = m = PCx(name, ex, sh)
+    fc, _ = da.backtest(obs, [], [m], wx, runs, "icon_openmeteo")
     for f in fc:
         if not f.model_id.endswith("+wx"):
             continue
@@ -49,6 +80,9 @@ P = pd.DataFrame(rows); P["start_utc"] = pd.to_datetime(P.start_utc, utc=True)
 P["a"] = y.reindex(pd.DatetimeIndex(P.start_utc)).to_numpy()
 P["tag0"] = P.start_utc.isin(TAG0); P["tag1"] = P.start_utc.isin(TAG1)
 P.to_csv(dst / "curt_backtest.csv", index=False)
+keys = {v: set(map(tuple, g.dropna(subset=["f", "a"])[["target_date", "start_utc"]].astype(str).to_numpy())) for v, g in P.groupby("variant")}
+assert all(k == keys["full"] for k in keys.values()), {v: len(k) for v, k in keys.items()}  # (4)
+print("evaluation keys identical across variants:", len(keys["full"]), "; fallbacks:", {n: m.fallbacks for n, m in models.items()})
 
 # observed signature: actual vs a December-fitted wind curve, on Nov hours (analysis wind, lead ~0-6 h)
 idx = y.dropna().index
