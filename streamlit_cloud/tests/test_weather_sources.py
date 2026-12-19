@@ -1257,9 +1257,11 @@ def test_ecmwf_all_mirrors_down_fails_visibly_on_the_primary(tmp_path):
     steps = (0, 3, 6)
     now = RUN + timedelta(hours=8)
     srv = Mirrored(steps, ws.ECMWF_MIRRORS)
-    res = ws.collect(tmp_path, "ecmwf", ws.Http(srv.get, sleep=lambda s: None), now, steps, clock=lambda: now)
-    assert res["result"] == "no_complete_run" and res["mirror"] == ws.ECMWF_MIRRORS[0]
-    assert len(res["mirror_notes"]) == 3
+    with pytest.raises(ws.SourceError) as ei:  # an outage is a failure, never "nothing published" (W87-1)
+        ws.collect(tmp_path, "ecmwf", ws.Http(srv.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    msg = str(ei.value)
+    assert msg.startswith("gave up after retries") and ws.ECMWF_MIRRORS[0] in msg.split(" [mirrors:")[0]
+    assert all(m in msg for m in ws.ECMWF_MIRRORS)
 
 
 def test_mirror_probe_skips_unpublished_cycles_but_not_the_mirror():
@@ -1290,7 +1292,7 @@ def test_ecmwf_fails_over_during_download_when_the_primary_breaks_mid_run(tmp_pa
     srv = IndexOnly(steps)
     res = ws.collect(tmp_path, "ecmwf", ws.Http(srv.get, sleep=lambda s: None), now, steps, clock=lambda: now)
     assert res["result"] == "stored" and res["mirror"] == ws.ECMWF_MIRRORS[1]
-    assert any("unavailable during download" in n for n in res["mirror_notes"])
+    assert any(n.startswith(ws.ECMWF_MIRRORS[0] + ": unavailable") for n in res["mirror_notes"])
     entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
     log = json.loads(gzip.decompress((tmp_path / ws.ROOT / "ecmwf" / entry["evidence"]).read_bytes()))
     assert entry["mirror"] == ws.ECMWF_MIRRORS[1] and all(r["url"].startswith(ws.ECMWF_MIRRORS[1]) for r in log)
@@ -1308,4 +1310,63 @@ def test_ecmwf_reaches_the_third_mirror_when_the_second_breaks_too(tmp_path):
     res = ws.collect(tmp_path, "ecmwf", ws.Http(TwoBroken(steps).get, sleep=lambda s: None), now, steps,
                      clock=lambda: now)
     assert res["result"] == "stored" and res["mirror"] == ws.ECMWF_MIRRORS[2]
-    assert sum("unavailable during download" in n for n in res["mirror_notes"]) == 2
+    assert {n.split(": ")[0] for n in res["mirror_notes"] if ": unavailable" in n} >= set(ws.ECMWF_MIRRORS[:2])
+
+
+class ProbeThenDown(Mirrored):
+    """W87-1: the primary answers its FIRST request (the mirror probe), then 503 on everything."""
+
+    def __init__(self, steps, transport=False, status=503):
+        super().__init__(steps)
+        self.first, self.transport, self.status = True, transport, status
+
+    def get(self, url, headers):
+        if url.startswith(ws.ECMWF_MIRRORS[0] + "/"):
+            if self.first:
+                self.first = False
+                return super().get(url, headers)
+            self.hits["primary_after_probe"] = self.hits.get("primary_after_probe", 0) + 1
+            if self.transport:
+                raise OSError("connection reset")
+            return self.status, b"", {}
+        return super().get(url, headers)
+
+
+@pytest.mark.parametrize("kind", ["503", "429", "transport"])
+@pytest.mark.parametrize("stored_before", [False, True])
+def test_w87_1_discovery_outage_after_probe_falls_back(tmp_path, kind, stored_before):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    if stored_before:  # an older run is already stored: the outage must not read as "unchanged"
+        old = Mirrored(steps)
+        older = RUN - timedelta(hours=6)
+        old.s3 = FakeS3(steps, run=older)
+        ws.collect(tmp_path, "ecmwf", ws.Http(old.get, sleep=lambda s: None), older + timedelta(hours=8), steps,
+                   clock=lambda: now)
+    srv = ProbeThenDown(steps, transport=kind == "transport", status=429 if kind == "429" else 503)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(srv.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert res["result"] == "stored" and res["mirror"] == ws.ECMWF_MIRRORS[1]
+    assert srv.hits.get(ws.ECMWF_MIRRORS[1], 0) > 0 and srv.hits.get("primary_after_probe", 0) > 0
+    assert any(n.startswith(ws.ECMWF_MIRRORS[0] + ": unavailable") for n in res["mirror_notes"])
+
+
+def test_w87_2_second_mirror_unpublished_third_used_primary_progress_kept(tmp_path, monkeypatch):
+    calls = []
+    outcomes = {ws.ECMWF_MIRRORS[0]: {"result": "partial", "unavailable": True, "error": "503", "run": "r"},
+                ws.ECMWF_MIRRORS[1]: {"result": "no_complete_run"},
+                ws.ECMWF_MIRRORS[2]: {"result": "stored", "run": "r"}}
+
+    def fake(out, source, http, now, steps, clock, deadline, monotonic, root):
+        calls.append(ws._ecmwf_active[0])
+        return dict(outcomes[ws._ecmwf_active[0]])
+    monkeypatch.setattr(ws, "_collect", fake)
+    monkeypatch.setattr(ws, "choose_ecmwf_mirror", lambda http, now, steps: (ws.ECMWF_MIRRORS[0], []))
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(lambda u, h: (404, b"", {})), RUN, (0,))
+    assert calls == list(ws.ECMWF_MIRRORS) and res["result"] == "stored" and res["mirror"] == ws.ECMWF_MIRRORS[2]
+    # every alternative without a usable answer: the primary's partial evidence is what is reported
+    outcomes[ws.ECMWF_MIRRORS[2]] = {"result": "partial", "unavailable": True, "error": "503"}
+    outcomes[ws.ECMWF_MIRRORS[0]] = {"result": "partial", "unavailable": True, "error": "primary-503", "run": "r"}
+    calls.clear()
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(lambda u, h: (404, b"", {})), RUN, (0,))
+    assert calls == list(ws.ECMWF_MIRRORS) and res["mirror"] == ws.ECMWF_MIRRORS[0] and res["error"] == "primary-503"
+    assert "unavailable" not in res and len(res["mirror_notes"]) == 3

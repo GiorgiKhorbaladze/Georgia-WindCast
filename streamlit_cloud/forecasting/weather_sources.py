@@ -587,6 +587,10 @@ def _complete(source: str, run: datetime, http: Http, steps: tuple[int, ...]) ->
         return True
     except BudgetExceeded:  # out of time is not "not published": the call stops (W82-3)
         raise
+    except Unavailable:
+        if source == "ecmwf":  # an outage is not "not published": the mirror fallback must see it (W87-1)
+            raise
+        return False
     except SourceError:
         return False
 
@@ -721,9 +725,8 @@ def _collect_ecmwf(out: Path, http: Http, now: datetime, steps: tuple[int, ...],
     mixed in (cache keys carry the full URL), so recorded URLs and ETag bindings stay exact."""
     mirror, notes = choose_ecmwf_mirror(http, now, steps)
     order = list(ECMWF_MIRRORS[ECMWF_MIRRORS.index(mirror):])
-    first: tuple[dict, SourceError | None, str] | None = None  # outcome on the first mirror tried
-    res: dict = {}
-    err: SourceError | None = None
+    tried: list[tuple[dict, SourceError | None, str]] = []
+    res, err, usable = {}, None, False
     for i, m in enumerate(order):
         _ecmwf_active[0] = m
         try:
@@ -735,20 +738,22 @@ def _collect_ecmwf(out: Path, http: Http, now: datetime, steps: tuple[int, ...],
         finally:
             _ecmwf_active[0] = ECMWF_BASE
         mirror = m
-        failed_here = (err is not None and _unavailable(err)) or bool(res.get("unavailable"))
-        last = i == len(order) - 1 or (deadline is not None and monotonic() > deadline)
-        if first is None:
-            first = (res, err, m)
-        elif not failed_here and (err is not None or res.get("result") not in ("stored", "partial")):
-            # a fallback that definitely got nothing does not hide what the first mirror reported
-            notes.append(f"{m}: no usable answer ({str(err or res.get('result'))[:120]})")
-            res, err, mirror = first
+        unavailable = (err is not None and _unavailable(err)) or bool(res.get("unavailable"))
+        if i == 0:
+            usable = not unavailable  # first mirror: any non-outage outcome is reported exactly as before
+        else:  # a fallback counts only if it stored, progressed or confirms nothing is missing
+            usable = not unavailable and err is None and res.get("result") in ("stored", "partial", "unchanged")
+        if usable:
             break
-        if not failed_here or last:
-            break
-        notes.append(f"{m}: unavailable during download ({str(err or res.get('error'))[:160]})")
-    if failed_here and first is not None and mirror != first[2] and not (res.get("result") in ("stored", "partial")):
-        res, err, mirror = first  # every fallback was unavailable too: report the first mirror's outcome
+        tried.append((res, err, m))
+        what = "unavailable" if unavailable else "no usable answer"
+        notes.append(f"{m}: {what} ({str(err or res.get('error') or res.get('result'))[:160]})")
+        if deadline is not None and monotonic() > deadline:
+            break  # out of time: the remaining mirrors are tried on the next call
+    if not usable:
+        # no mirror gave a usable answer (W87-2): report progress if any mirror made some, else the
+        # FIRST mirror's own outcome, so the primary evidence is kept
+        res, err, mirror = next(((r, e, m) for r, e, m in tried if r.get("result") == "partial"), tried[0])
     if err is not None:
         if notes:
             raise SourceError(f"{err} [mirrors: {'; '.join(notes)}]"[:900]) from err
