@@ -264,9 +264,10 @@ def test_metrics_use_common_days_regimes_and_ramps():
     m = da.metrics(H, ["persistence", "good"])
     good = next(s for s in m["scores"] if s["model_id"] == "good")
     assert m["days"] == 3 and good["low_wind"]["hours"] == 36 and good["high_generation"]["bias"] == pytest.approx(-10)
-    assert good["ramps"]["hours"] == 9 and good["ramps"]["direction_hit_rate"] == 1.0
+    assert good["ramps"]["hours"] == 9 and good["ramps"]["sign_and_half_magnitude_hit_rate"] == 1.0
     pers = next(s for s in m["scores"] if s["model_id"] == "persistence")
-    assert pers["ramps"]["direction_hit_rate"] == 0.0 and good["skill"] > 0.8
+    assert pers["ramps"]["sign_and_half_magnitude_hit_rate"] == 0.0 and good["skill"] > 0.8
+    assert pers["ramps"]["sign_hit_rate"] == 0.0 and "direction_hit_rate" not in pers["ramps"]
     assert m["evidence"] == "insufficient_evidence" and da.evidence_status("backtest", m) == "insufficient_evidence"
 
 
@@ -427,3 +428,80 @@ def test_w81_3_isotonic_is_invariant_to_tie_order():
     k, v = mlmodels.isotonic(np.array([1.0, 2.0, 2.0, 2.0]), np.array([0.0, 3.0, 6.0, 9.0]))
     assert v[-1] == pytest.approx(6.0)  # weighted mean at the tied x
     assert np.interp(-5, k, v) == 0.0 and np.interp(50, k, v) == pytest.approx(6.0)  # flat beyond the ends
+
+
+# ------------------------------------------------------------------ Issue #57 (19.12.2026): evaluation semantics
+def _day(actual, forecast, d=date(2026, 11, 3)):
+    hours = da.delivery_hours(d)
+    y = pd.Series(np.asarray(actual, float), index=hours)
+    return da.hourly_frame([fake_record("m", d, list(map(float, forecast)))], y).sort_values("hour_local")
+
+
+def test_57_pure_direction_is_separated_from_direction_plus_magnitude():
+    a = np.r_[np.zeros(6), np.full(18, 120.0)]  # one rise of 120 MW (events at hours 6, 7, 8)
+    small = np.r_[np.zeros(6), np.full(18, 30.0)]  # right sign, only 25% of the change
+    c = da.ramp_counts(_day(a, small))
+    assert (c["events"], c["up"], c["down"]) == (3, 3, 0)
+    assert c["sign"] == 3 and c["sign_half"] == 0  # pure direction 100 %, direction + magnitude 0 %
+    s = da.ramp_summary([c])
+    assert s["sign_hit_rate"] == 1.0 and s["sign_and_half_magnitude_hit_rate"] == 0.0
+    assert s["magnitude_mae"] == pytest.approx(90.0) and s["down_sign_and_half_magnitude_hit_rate"] is None
+
+
+def test_57_rise_and_fall_timing_tolerance_and_false_positives():
+    a = np.r_[np.zeros(6), np.full(12, 120.0), np.zeros(6)]  # rise at 6..8, fall at 18..20
+    early = np.r_[np.zeros(5), np.full(12, 120.0), np.zeros(7)]  # both ramps forecast 1 h early
+    c = da.ramp_counts(_day(a, early))
+    assert c["up"] == 3 and c["down"] == 3
+    assert c["sign_half"] < c["sign_half_tol"] == 6  # exact-hour misses recovered within +-1 h
+    fp = np.r_[np.zeros(10), np.full(14, 120.0)]  # a forecast rise at 10..12 where nothing happens
+    c = da.ramp_counts(_day(np.zeros(24), fp))
+    assert c["events"] == 0 and c["forecast_ramps"] == 3 and c["false_positives"] == 3
+    s = da.ramp_summary([c])
+    assert s["false_positive_share"] == 1.0 and s["sign_hit_rate"] is None and s["mae"] is None  # no event: None, not 0
+
+
+def test_57_incomplete_hours_day_boundaries_and_negative_readings():
+    a = np.r_[np.full(6, -0.05), np.full(18, 120.0)]  # negative GSE readings are used as they are
+    c = da.ramp_counts(_day(a, a))
+    assert c["events"] == 3 and c["magnitude_abs_err"] == [0.0, 0.0, 0.0]
+    assert c["event_abs_err"] == [0.0, 0.0, 0.0]
+    hole = a.copy()
+    hole[5] = np.nan  # an incomplete hour gives no change across it, never a filled one
+    c = da.ramp_counts(_day(hole, a))
+    assert c["events"] == 2
+    g = _day(np.r_[200.0, np.zeros(23)], np.zeros(24))
+    mask, _, _ = da._ramp_mask(g)
+    assert not mask[:3].any() and da.ramp_counts(g)["events"] == 1  # hours 0-2 never reach into the previous day
+    assert da.ramp_summary([])["sign_hit_rate"] is None and da.ramp_summary([])["events"] == 0
+
+
+def test_57_new_rate_equals_the_former_direction_hit_rate_exactly():
+    """Regression: the relabelled metric is numerically the old one (no silent redefinition)."""
+    rng = np.random.default_rng(7)
+    for _ in range(50):
+        a = np.cumsum(rng.normal(0, 40, 24)) + 100
+        f = a + rng.normal(0, 30, 24)
+        a[rng.integers(0, 24)] = np.nan
+        g = _day(a, f)
+        mask, dA, dF = da._ramp_mask(g)
+        old = int((mask & (np.sign(dF) == np.sign(dA)) & (np.abs(dF) >= 0.5 * np.abs(dA))).sum())
+        c = da.ramp_counts(g)
+        assert c["sign_half"] == old and c["events"] == int(mask.sum())
+
+
+def test_57_high_forecast_selection_uses_only_issue_time_information():
+    """Adversarial: changing the ACTUAL values never changes which hours the calibration regime
+    (forecast > 150 MW) selects; the evaluation-only regime (actual > 150 MW) does change."""
+    days = [date(2026, 11, d) for d in range(3, 6)]
+    idx = pd.date_range(da.delivery_hours(days[0])[0], da.delivery_hours(days[-1])[-1], freq="h")
+    f = np.r_[np.full(12, 100.0), np.full(12, 200.0)]
+    recs = [fake_record(m, d, f) for d in days for m in ("persistence", "good")]
+    y1 = pd.Series(np.tile(f, 3), index=idx)
+    y2 = pd.Series(np.tile(f[::-1], 3), index=idx)  # the future swapped around
+    s1, s2 = (next(s for s in da.metrics(da.hourly_frame(recs, y), ["persistence", "good"])["scores"]
+                   if s["model_id"] == "good") for y in (y1, y2))
+    assert s1["high_forecast"]["hours"] == s2["high_forecast"]["hours"] == 36
+    assert s1["high_generation"]["hours"] == s2["high_generation"]["hours"] == 36
+    assert s1["high_forecast"]["bias"] == 0.0 and s2["high_forecast"]["bias"] == pytest.approx(100.0)
+    assert "evaluation only" in s1["high_generation"]["selection"] and "known at issue" in s1["high_forecast"]["selection"]

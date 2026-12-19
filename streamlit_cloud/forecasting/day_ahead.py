@@ -349,6 +349,78 @@ def _ramp_mask(g: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return np.isfinite(da) & (np.abs(da) >= RAMP_MW), da, df
 
 
+RAMP_TIMING_TOLERANCE_H = 1  # a forecast change within +-1 h of the actual ramp hour, same delivery day
+
+
+def ramp_counts(g: pd.DataFrame) -> dict:
+    """Ramp evaluation of ONE delivery day (rows sorted by hour_local), QA 19.12.2026 (Issue #57).
+
+    An actual ramp event is an hour whose ACTUAL 3-hour change is at least RAMP_MW in magnitude,
+    both hours inside the delivery day and complete (an incomplete GSE hour gives no change, never a
+    filled one; negative GSE readings are used as they are). The event uses the observed future
+    and is for evaluation only, never an issue-time predictor. Counts per event:
+
+    * ``sign``: the forecast 3-hour change has the same sign (pure direction);
+    * ``sign_half``: same sign AND at least half the actual magnitude (the former
+      ``direction_hit_rate``, which was not pure direction);
+    * ``sign_half_tol``: ``sign_half`` at the event hour or within +-RAMP_TIMING_TOLERANCE_H inside
+      the same delivery day;
+    * ``magnitude_abs_err``: |forecast change - actual change|.
+
+    A forecast ramp is an hour whose FORECAST 3-hour change is at least RAMP_MW where the actual
+    change is defined; it is a false positive when no actual event of the same sign lies within
+    +-RAMP_TIMING_TOLERANCE_H."""
+    mask, da, df = _ramp_mask(g)
+    tol = RAMP_TIMING_TOLERANCE_H
+    n = len(da)
+    out = dict(events=0, up=0, down=0, sign=0, sign_half=0, sign_half_tol=0, up_sign_half=0, down_sign_half=0,
+               magnitude_abs_err=[], event_abs_err=[], forecast_ramps=0, false_positives=0)
+    err = (g["forecast_mw"] - g["actual_mw"]).to_numpy(float)
+
+    def near(j):
+        return [k for k in range(j - tol, j + tol + 1) if 0 <= k < n]
+
+    for i in np.where(mask)[0]:
+        s = np.sign(da[i])
+        half = lambda k: np.isfinite(df[k]) and np.sign(df[k]) == s and abs(df[k]) >= 0.5 * abs(da[i])  # noqa: E731
+        out["events"] += 1
+        out["up" if s > 0 else "down"] += 1
+        out["sign"] += int(np.sign(df[i]) == s)
+        h = half(i)
+        out["sign_half"] += int(h)
+        out["up_sign_half" if s > 0 else "down_sign_half"] += int(h)
+        out["sign_half_tol"] += int(any(half(k) for k in near(i)))
+        out["magnitude_abs_err"].append(abs(df[i] - da[i]))
+        out["event_abs_err"].append(abs(err[i]))
+    for j in np.where(np.isfinite(df) & np.isfinite(da) & (np.abs(df) >= RAMP_MW))[0]:
+        out["forecast_ramps"] += 1
+        out["false_positives"] += int(not any(mask[k] and np.sign(da[k]) == np.sign(df[j]) for k in near(j)))
+    return out
+
+
+def ramp_summary(days: list[dict]) -> dict:
+    """Sum of ramp_counts over delivery days; every rate is None when its denominator is zero."""
+    tot = {k: (sum((d[k] for d in days), []) if isinstance(days[0][k], list) else sum(d[k] for d in days))
+           for k in days[0]} if days else {}
+    rate = lambda a, b: _f(a / b) if b else None  # noqa: E731
+    ev = tot.get("events", 0)
+    return dict(
+        hours=ev, events=ev, up=tot.get("up", 0), down=tot.get("down", 0),
+        mae=_f(np.mean(tot["event_abs_err"])) if ev else None,
+        sign_hit_rate=rate(tot.get("sign", 0), ev),
+        sign_and_half_magnitude_hit_rate=rate(tot.get("sign_half", 0), ev),
+        sign_and_half_magnitude_hit_rate_tol1h=rate(tot.get("sign_half_tol", 0), ev),
+        up_sign_and_half_magnitude_hit_rate=rate(tot.get("up_sign_half", 0), tot.get("up", 0)),
+        down_sign_and_half_magnitude_hit_rate=rate(tot.get("down_sign_half", 0), tot.get("down", 0)),
+        magnitude_mae=_f(np.mean(tot["magnitude_abs_err"])) if ev else None,
+        forecast_ramps=tot.get("forecast_ramps", 0), false_positives=tot.get("false_positives", 0),
+        false_positive_share=rate(tot.get("false_positives", 0), tot.get("forecast_ramps", 0)),
+        definition=f"actual |3 h change| >= {RAMP_MW:g} MW inside the delivery day; sign = direction only; "
+                   f"sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within "
+                   f"+-{RAMP_TIMING_TOLERANCE_H} h; false positive = forecast |3 h change| >= {RAMP_MW:g} MW "
+                   f"without a same-sign actual event within +-{RAMP_TIMING_TOLERANCE_H} h")
+
+
 def metrics(H: pd.DataFrame, models: list[str], reference: str = "persistence", seed: int = 57,
             min_days: int = MIN_DAYS) -> dict:
     """Common cohort (QA W81-1): delivery days on which EVERY listed model issued AND that were
@@ -380,21 +452,22 @@ def metrics(H: pd.DataFrame, models: list[str], reference: str = "persistence", 
         g = sub[sub.model_id == m].sort_values(["target_date", "hour_local"])
         e = (g["forecast_mw"] - g["actual_mw"]).to_numpy()
         a = g["actual_mw"].to_numpy()
+        f = g["forecast_mw"].to_numpy()
         low, high = a < LOW_MW, a > HIGH_MW
-        hit, n_ramp, ramp_abs = 0, 0, []
-        for _, gd in H[(H.model_id == m) & H.target_date.isin(days)].sort_values("hour_local").groupby("target_date"):
-            mask, da, df = _ramp_mask(gd)
-            n_ramp += int(mask.sum())
-            hit += int((mask & (np.sign(df) == np.sign(da)) & (np.abs(df) >= 0.5 * np.abs(da))).sum())
-            ramp_abs.extend(np.abs((gd["forecast_mw"] - gd["actual_mw"]).to_numpy()[mask]))
+        high_fc = f > HIGH_MW  # issue-time observable: calibration where the forecast itself is high
+        ramp_days = [ramp_counts(gd) for _, gd in
+                     H[(H.model_id == m) & H.target_date.isin(days)].sort_values("hour_local").groupby("target_date")]
         dm = D[D.model_id == m]
         full = dm[dm["valid_hours"] == HOURS]
         row = dict(model_id=m, hours=int(len(e)), independent_days=len(days), mae=float(np.abs(e).mean()),
                    rmse=float(math.sqrt((e ** 2).mean())), bias=float(e.mean()),
                    low_wind=dict(hours=int(low.sum()), mae=_f(np.abs(e[low]).mean()), bias=_f(e[low].mean())),
-                   high_generation=dict(hours=int(high.sum()), mae=_f(np.abs(e[high]).mean()), bias=_f(e[high].mean())),
-                   ramps=dict(hours=n_ramp, mae=_f(np.mean(ramp_abs)) if ramp_abs else None,
-                              direction_hit_rate=_f(hit / n_ramp) if n_ramp else None),
+                   high_generation=dict(hours=int(high.sum()), mae=_f(np.abs(e[high]).mean()), bias=_f(e[high].mean()),
+                                        selection="actual > %g MW (observed future; evaluation only)" % HIGH_MW),
+                   high_forecast=dict(hours=int(high_fc.sum()), mae=_f(np.abs(e[high_fc]).mean()),
+                                      bias=_f(e[high_fc].mean()),
+                                      selection="forecast > %g MW (known at issue; calibration)" % HIGH_MW),
+                   ramps=ramp_summary(ramp_days),
                    energy=dict(days_24h=int(len(full)), mean_abs_mwh=_f(full["abs_energy_mwh"].mean()),
                                mean_net_mwh=_f(full["net_energy_mwh"].mean()),
                                mean_abs_pct=_f(full["energy_pct"].dropna().abs().mean())),
