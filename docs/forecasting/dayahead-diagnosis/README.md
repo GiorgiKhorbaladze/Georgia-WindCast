@@ -174,4 +174,4 @@ This is **consistent with** reduced wind injection during the planned windows. I
   - report them as missing for the unconstrained target, never imputed.
 - This cohort is a hindcast and is **not** operational validation.
 
-**Reproduce.** Run `curtail.py <data> <forecast-data copy> <tags.csv> <out>`, then `curtail_eval.py <out>` and `curtail_signature.py <out>`. Inputs are the same as in section 0. The tags CSV has the columns `date,start_local,end_local,pct`.
+**Reproduce.** Run `curtail.py <data> <forecast-data copy> <tags.csv> <out>`, then `curtail_eval.py <out>` and `curtail_signature.py <out>`. Inputs are as listed under "Inputs (exact)" above. The tags CSV has the columns `date,start_local,end_local,pct`.
