@@ -69,6 +69,12 @@ def render(lang: str) -> None:
     if loaded.error:
         st.warning(tr("wh_origin_error", lang))
     kpis(df, lang)
+    w = loaded.withheld
+    if w.count:
+        lp = v.ym(v.latest_period(df))
+        span = label(*w.first, lang) + ("" if w.first == w.last else " - " + label(*w.last, lang))
+        ui.note(tr("wh_withheld_note", lang, last_public=label(*lp, lang), n=w.count, span=span,
+                   names=", ".join(name(s, lang) if s in wh.STATION_BY_ID else s for s in w.stations)))
     st.caption(tr("wh_legend", lang))
 
     st.subheader(tr("wh_monthly", lang))

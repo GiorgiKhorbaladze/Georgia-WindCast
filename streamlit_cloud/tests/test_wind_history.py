@@ -596,3 +596,53 @@ def test_H3_rejected_document_is_rechecked_in_full_and_validators_not_adopted(tm
     assert run(tmp_path, fake, T0 + timedelta(days=40))["documents"]["2020"] == gb.UNSUPPORTED  # still visible
     url = next(u for u, y in fake.urls.items() if y == 2020)
     assert "If-None-Match" not in dict(fake.calls)[url]
+
+
+# --- Issue #52 follow-up (19.12.2026): November 2026 balance (2026_11_Geo.pdf) -------------------
+# Fixture: pdftotext -layout extract of https://admin.gse.com.ge/storage/files/shares/content_files/2026_11_Geo.pdf
+# (SHA-256 ba4dac52f1252ea3543b95ee4655d02a409b942b98eae50df4cfad5e00033e64, Last-Modified
+# Thu, 17 Dec 2026 11:31:52 GMT, fetched 19.12.2026): header and the wind and consumption rows only.
+def nov_text() -> str:
+    return (FIX / "2026_11.txt").read_text(encoding="utf-8")
+
+
+def test_52_november_2026_three_stations_months_and_totals():
+    b = gb.parse_balance_text(nov_text(), 2026)
+    assert b.stations["ruisi"] == {9: (0.31, 2), 10: (33.27, 2), 11: (36.92, 2)}
+    assert b.stations["kartli-gori"][11] == (4.76, 2) and b.stations["zemo-wind"][11] == (4.11, 2)
+    assert 1 not in b.stations["zemo-wind"] and 8 not in b.stations["ruisi"]  # absent stays absent, never 0
+    assert b.totals == {"kartli-gori": (70.89, 2), "zemo-wind": (36.46, 2), "ruisi": (70.5, 2)}
+    assert b.wind_total[11] == (45.8, 2) and b.unknown_rows == []
+    national = sum(v for v, _ in b.totals.values())
+    assert abs(national - 177.85) <= wh.tolerance(2, 2, 2)  # published totals reconcile within rounding
+    for m, (tot, _) in b.wind_total.items():  # every month: wind total = sum of the farms, within rounding
+        parts = [s[m][0] for s in b.stations.values() if m in s]  # each printed value is rounded to 0.005
+        assert abs(tot - sum(parts)) <= 0.005 * (len(parts) + 1) + 1e-9
+    assert round(b.wind_total[9][0] - (6.00 + 3.76 + 0.31), 2) == 0.01  # September: a published rounding difference
+
+
+def test_52_unknown_new_station_in_november_document_is_rejected_not_dropped():
+    extra = nov_text() + "ახალი ქარის ელექტროსადგური            1,00\n"
+    with pytest.raises(gb.StructureError):
+        gb.parse_balance_text(extra, 2026)
+
+
+def test_52_october_to_november_update_stages_new_months_for_approval_only(tmp_path):
+    """The 2026 entry is republished under a new URL (2026_Oct_Geo.pdf -> 2026_11_Geo.pdf). The next due
+    check stages the three November values as pending; Aug-Oct pending values are untouched; nothing
+    is approved or published automatically."""
+    fake = FakeGSE({2026: text(2026)})
+    assert run(tmp_path, fake, T0)["pending_approval"] == 8
+    fake.texts[2026] = nov_text()
+    assert run(tmp_path, fake, T0 + timedelta(days=19))["result"] == "skipped_not_due"  # 20-day gate holds
+    report = run(tmp_path, fake, T0 + timedelta(days=20))
+    assert report["result"] == "checked" and report["documents"]["2026"] == gb.UPDATED
+    archive, _ = gb.load_archive(tmp_path / "history", SEED)
+    recs = archive.records
+    for sid, val in (("kartli-gori", 4.76), ("zemo-wind", 4.11), ("ruisi", 36.92)):
+        r = recs[(sid, 2026, 11)]
+        assert r.verification_status == wh.PENDING and r.energy == val
+    assert recs[("ruisi", 2026, 10)].verification_status == wh.PENDING and recs[("ruisi", 2026, 10)].energy == 33.27
+    assert report["pending_approval"] == 11
+    assert not any(r.verification_status == wh.APPROVED for r in recs.values())
+    assert not wh.public_records([r for k, r in recs.items() if k[0] == "ruisi"])  # still withheld
