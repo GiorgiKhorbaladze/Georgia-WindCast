@@ -125,46 +125,66 @@ def test_a_gse_outage_keeps_last_reading_marks_it_stale_and_recovers(offline_his
     first = max(cache.history)
     log(f"gse/{fault}: healthy t={CLOCK:%H:%M}Z newest label {first:%H:%M}Z badge=Current")
 
-    # Fault injected 4 min later: the poll fails, the warning names the source and the code.
+    kept = dict(cache.history[first])  # value, quality, source URL, SHA-256 and retrieval time
+
+    def gse_requests():
+        return sum(1 for host, _ in faults.calls if host == "admin.gse.com.ge")
+
+    def run_at(t):
+        offline_history.return_value = t
+        at.run()
+        assert not at.exception, at.exception
+
+    # Only the injected clock and the transport change from here on: the scheduler's own deadlines
+    # (cadence, backoff, Retry-After) are never written by the test.
     faults.gse = fault
     t1 = CLOCK + timedelta(minutes=4)
-    offline_history.return_value = t1
-    at.run()
-    assert not at.exception, at.exception
+    n0 = gse_requests()
+    run_at(t1)
+    assert gse_requests() > n0  # the due poll was attempted and failed
     warnings = " ".join(w.value for w in at.warning)
     captions = " ".join(c.value for c in at.caption)
     assert "Georgian State Electrosystem" in warnings or "GSE" in warnings, warnings
     assert code in captions, captions
     assert cache.errors["gse"] == code and max(cache.history) == first  # last valid reading kept, nothing invented
-    delay = cache.next_due["gse"] - t1
+    deadline = cache.next_due["gse"]
+    delay = deadline - t1
+    assert delay >= timedelta(minutes=3)  # never faster than the 180 s source cadence
     if fault == "429":
         assert delay >= timedelta(minutes=30)  # Retry-After: 1800 is a floor
-    elif fault == "503":
-        assert delay >= timedelta(minutes=3)  # never faster than the source cadence
-    log(f"gse/{fault}: t={t1:%H:%M}Z error={code} next poll in {delay.total_seconds():.0f} s, "
-        f"kept label {first:%H:%M}Z, warning shown")
+    log(f"gse/{fault}: t={t1:%H:%M}Z error={code} next poll at {deadline:%H:%M:%S}Z "
+        f"(+{delay.total_seconds():.0f} s), kept label {first:%H:%M}Z, warning shown")
 
-    # Still failing after the 10-minute freshness window: the kept reading is Stale, not Current.
-    t2 = CLOCK + timedelta(minutes=14)
-    offline_history.return_value = t2
-    cache.next_due["gse"] = t2  # the next scheduled poll is due now (Retry-After already elapsed)
-    at.run()
-    text = page_text(at)
-    assert "Stale" in text and "Current" not in text, text[:400]
-    assert max(cache.history) == first
-    log(f"gse/{fault}: t={t2:%H:%M}Z still failing, badge=Stale, latest shown {first:%H:%M}Z")
+    # Reruns before the deadline make no request at all; past the 10-minute freshness window the kept
+    # reading is Stale, never Current. Checks run in clock order; the source keeps failing.
+    n1 = gse_requests()
+    t_stale = CLOCK + timedelta(minutes=14)
+    for t in sorted({deadline - timedelta(seconds=1), t_stale}):
+        run_at(t)
+        if t < deadline:
+            assert gse_requests() == n1, f"request sent at {t:%H:%M:%S}Z, before the retry deadline"
+            log(f"gse/{fault}: rerun at {t:%H:%M:%S}Z (before deadline) -> 0 requests")
+        if t == t_stale:
+            text = page_text(at)
+            assert "Stale" in text and "Current" not in text, text[:400]
+            assert max(cache.history) == first and cache.history[first] == kept
+            log(f"gse/{fault}: t={t:%H:%M}Z badge=Stale, latest shown {first:%H:%M}Z ({kept['value_mw']:.2f} MW, "
+                f"{kept['quality']}, retrieved {kept['retrieved']:%H:%M}Z, unchanged), "
+                f"requests since failure {gse_requests() - n1}")
 
-    # Recovery: the next due poll succeeds, the warning disappears and the newest label is Current.
+    # Recovery: the provider is healthy again, but nothing is fetched before the scheduler's deadline.
     faults.gse = "ok"
-    t3 = CLOCK + timedelta(minutes=17)
-    offline_history.return_value = t3
-    cache.next_due["gse"] = t3
-    at.run()
-    assert not at.exception, at.exception
+    deadline = cache.next_due["gse"]
+    n2 = gse_requests()
+    run_at(deadline - timedelta(seconds=1))
+    assert gse_requests() == n2 and cache.errors.get("gse") == code
+    run_at(deadline)
+    assert gse_requests() > n2
     assert "gse" not in cache.errors and cache.failures["gse"] == 0
-    assert max(cache.history) > first and not at.warning
+    assert max(cache.history) > first and cache.history[first] == kept and not at.warning
     assert "Current" in page_text(at)
-    log(f"gse/{fault}: t={t3:%H:%M}Z recovered, newest label {max(cache.history):%H:%M}Z badge=Current, warning cleared")
+    log(f"gse/{fault}: provider healthy, rerun 1 s before {deadline:%H:%M:%S}Z -> 0 requests; at the deadline "
+        f"-> recovered, newest label {max(cache.history):%H:%M}Z badge=Current, warning cleared")
 
 
 def test_a_outage_without_any_reading_is_unavailable_not_zero(offline_history, faults):
@@ -254,7 +274,14 @@ def test_b_weather_recovery_replaces_failure_with_live_run(offline_history, faul
     assert "Unavailable" in _forecast_page(at)
     cache = _cache(faults)
     faults.weather = "ok"
-    cache.next_due["forecast"] = now
+    deadline = cache.next_due["forecast"]
+    assert deadline - now >= timedelta(minutes=15)  # the source cadence, not shortened by the failure
+    weather_calls = sum(1 for host, _ in faults.calls if host != "admin.gse.com.ge")
+    offline_history.return_value = deadline - timedelta(seconds=1)
+    at.run()
+    assert sum(1 for host, _ in faults.calls if host != "admin.gse.com.ge") == weather_calls
+    assert cache.forecast is None and cache.errors["forecast"] == "server_error"
+    offline_history.return_value = deadline  # clock only: the scheduler's deadline is not touched
     at.run()
     text = page_text(at)
     assert cache.forecast is not None and cache.forecast["origin"] == "live" and "forecast" not in cache.errors
