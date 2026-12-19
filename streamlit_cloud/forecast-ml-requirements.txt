@@ -5,7 +5,9 @@ annotated-types==0.8.0
 anyio==4.16.0
 catboost==1.2.10
 certifi==2026.10.23
+cffi==2.1.1
 contourpy==1.4.0
+cryptography==50.0.2
 cycler==0.12.1
 defusedxml==0.7.1
 fonttools==4.68.0
@@ -26,6 +28,7 @@ pandas==2.3.3
 patsy==1.0.3
 pillow==13.0.0
 plotly==7.1.0
+pycparser==3.12
 pydantic==2.12.4
 pydantic-core==2.41.5
 pyparsing==3.3.3

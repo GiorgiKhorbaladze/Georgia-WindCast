@@ -2,18 +2,26 @@ name: Day-Ahead live issue (experimental)
 
 # Contract day-ahead/1 (streamlit_cloud/forecasting/day_ahead.py): once a day at the reference time
 # 12:00 Asia/Tbilisi (08:00 UTC), one immutable 24-hour forecast per model for the next local
-# calendar day, appended to forecast-data/day_ahead/live/ (append-only; an issued forecast is never
-# rewritten). A late run keeps its real issue time and is classified "late"; after the delivery day
-# has begun nothing is issued. The daily tournament workflow evaluates these records.
+# calendar day. A late run keeps its real issue time and is classified "late"; after the delivery
+# day has begun nothing is issued.
+# COMMIT-REVEAL (streamlit_cloud/forecasting/day_ahead_seal.py, docs/forecasting/day-ahead-commit-reveal.md):
+# at issue, forecast-data/day_ahead/sealed/<target>.json receives the SHA-256 commitment, the header
+# (issue time, cutoff, models, target hours, provenance; NO MW value) and the forecast encrypted with
+# AES-256-GCM under a per-day key derived from the secret DAY_AHEAD_SEAL_KEY. After the delivery day
+# has ended (01:00 Tbilisi the next day) the reveal step publishes the exact plaintext, the day key
+# and the ledger records (day_ahead/live/, read by the daily evaluation) after checking the
+# commitment. No MW value for a future hour is ever written to the PUBLIC forecast-data branch.
+# Without the secret the issue step fails closed and writes nothing.
 # OFF BY DEFAULT (fail closed): the job runs only when the owner sets the repository variable
 # DAY_AHEAD_ENABLED=true, for scheduled AND manual runs. Merging this file starts nothing.
 # Reads the `data` branch; writes only forecast-data/day_ahead/. No external request.
-# DISCLOSURE: the forecast-data branch of this repository is PUBLIC. Once enabled, this job appends
-# next-day hourly MW forecasts there in plain text. streamlit_cloud/mwmodel.py PUBLISH_FORECAST only
-# keeps them off the website; enabling DAY_AHEAD_ENABLED is the owner's separate release decision.
+# DISCLOSURE: the forecast-data branch of this repository is PUBLIC. Sealed files, revealed
+# forecasts and day keys are public by design; the master secret never leaves GitHub Actions.
+# streamlit_cloud/mwmodel.py PUBLISH_FORECAST only keeps values off the website.
 on:
   schedule:
     - cron: "3 8 * * *"  # 12:03 Tbilisi: the 07:00-08:00 UTC GSE hour is complete by then
+    - cron: "17 21 * * *"  # 01:17 Tbilisi: reveal the day that ended at 00:00 (+1 h grace)
   workflow_dispatch:
 
 permissions:
@@ -51,16 +59,25 @@ jobs:
           git init -q data && git -C data remote add origin "https://github.com/$REPO.git"
           git -C data -c http.extraheader="$auth" fetch -q --depth 1 origin data
           git -C data checkout -q FETCH_HEAD -- gse weather
+          echo "DATA_COMMIT=$(git -C data rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
           git init -q out && cd out
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add origin "https://github.com/$REPO.git"
           git -c http.extraheader="$auth" fetch -q --depth 1 origin forecast-data
           git checkout -q -b forecast-data FETCH_HEAD
-      - name: Issue
+      - name: Reveal ended days (checks each commitment; nothing before the day has ended)
         working-directory: code/streamlit_cloud
+        env:
+          DAY_AHEAD_SEAL_KEY: ${{ secrets.DAY_AHEAD_SEAL_KEY }}
+        run: ../../venv/bin/python -W ignore -m forecasting.run day-ahead-reveal --out-dir ../../out
+      - name: Issue (sealed; not due before 12:00 Tbilisi; fails closed without the secret)
+        working-directory: code/streamlit_cloud
+        env:
+          DAY_AHEAD_SEAL_KEY: ${{ secrets.DAY_AHEAD_SEAL_KEY }}
         run: ../../venv/bin/python -W ignore -m forecasting.run day-ahead-issue --data-dir ../../data --out-dir ../../out
       - name: Commit and push (only when something changed)
+        if: always()  # a reveal must reach the remote even when the issue step failed
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
