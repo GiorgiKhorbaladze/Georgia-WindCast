@@ -37,6 +37,7 @@ class Loaded:
     records: list[wh.MonthRecord]
     origin: str  # "archive" (data branch) | "seed" (reviewed owner import bundled with the app)
     error: str | None = None
+    withheld: wh.Withheld = wh.Withheld()  # pending records: counted and dated, never shown
 
 
 def load(base_url: str) -> Loaded:
@@ -44,7 +45,8 @@ def load(base_url: str) -> Loaded:
     try:
         text = remote_csv(base_url)
         if text is not None:
-            return Loaded(wh.public_records(wh.parse_records(text)), "archive")
+            recs = wh.parse_records(text)
+            return Loaded(wh.public_records(recs), "archive", withheld=wh.withheld(recs))
     except (httpx.HTTPError, wh.HistoryFormatError) as exc:
         error = type(exc).__name__  # fall back to the reviewed seed, and say so
     return Loaded(wh.public_records(wh.parse_records(SEED.read_text(encoding="utf-8"))), "seed", error)

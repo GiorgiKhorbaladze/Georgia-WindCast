@@ -504,6 +504,26 @@ def public_records(records: Iterable[MonthRecord]) -> list[MonthRecord]:
     return [r for r in records if r.verification_status in PUBLIC_STATES]
 
 
+@dataclass(frozen=True)
+class Withheld:
+    """What the public page may say about records it does not show (Issue #52, 19.12.2026): how many
+    station-months await the owner's approval, for which stations and months. Never their values."""
+    count: int = 0
+    stations: tuple[str, ...] = ()
+    first: tuple[int, int] | None = None
+    last: tuple[int, int] | None = None
+
+
+def withheld(records: Iterable[MonthRecord]) -> Withheld:
+    rows = [r for r in records if r.verification_status not in PUBLIC_STATES]
+    if not rows:
+        return Withheld()
+    order = [s.id for s in STATIONS]
+    stations = sorted({r.station_id for r in rows}, key=lambda s: order.index(s) if s in order else len(order))
+    periods = sorted((r.year, r.month) for r in rows)
+    return Withheld(len(rows), tuple(stations), periods[0], periods[-1])
+
+
 def sources_json(sources: dict) -> str:
     return json.dumps(sources, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 

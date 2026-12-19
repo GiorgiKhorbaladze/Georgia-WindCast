@@ -462,6 +462,8 @@ T: dict[str, dict[str, str]] = {
     "wh_no_data_months": {"ka": "მონაცემის გარეშე: {months}", "en": "No data: {months}"},
     "wh_annual": {"ka": "წლიური გამომუშავება", "en": "Annual generation"},
     "wh_partial": {"ka": "არასრული წელი", "en": "Partial year"},
+    "wh_withheld_note": {"ka": "გამოქვეყნებული მონაცემები მოიცავს {last_public}-ს ჩათვლით. ოფიციალური დოკუმენტიდან მიღებული კიდევ {n} სადგურ-თვის ჩანაწერი ({span}; {names}) ავტორის დადასტურებას ელოდება და დადასტურებამდე არ ჩანს.",
+                         "en": "Published data runs through {last_public}. A further {n} station-month records from an official document ({span}; {names}) await the author's approval and are not shown until approved."},
     "wh_partial_note": {"ka": "* არასრული წლები ({years}) ცალკეა მონიშნული; მათი შედარება სრულ წლებთან არ შეიძლება.",
         "en": "* Partial years ({years}) are drawn lighter and labelled; they are not comparable with complete years."},
     "wh_heatmap": {"ka": "წელი × თვე", "en": "Year × month"},

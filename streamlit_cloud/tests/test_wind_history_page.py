@@ -167,3 +167,40 @@ def test_texts_are_complete_and_follow_house_rules():
         assert "MW " not in T[k]["en"].replace("(MW)", "") or k == "wh_energy_note"
     assert T["page_wind_history"] == {"ka": "ქარის გენერაციის ისტორია", "en": "Wind Generation History"}
     assert T["page_analytics"]["ka"] == "ისტორიული ანალიზი"  # existing page kept
+
+
+# --- Issue #52 follow-up: withheld pending records are announced, never shown --------------------
+def _archive_with_pending():
+    recs = wh.parse_records(SEED.replace(wh.OWNER, wh.VERIFIED))
+    base = next(r for r in recs if (r.station_id, r.year, r.month) == ("kartli-gori", 2026, 7))
+    extra = [replace(base, station_id=s, month=m, energy=e, verification_status=wh.PENDING)
+             for s, m, e in (("kartli-gori", 8, 6.52), ("zemo-wind", 8, 3.44), ("ruisi", 9, 0.31),
+                             ("ruisi", 10, 33.27), ("ruisi", 11, 36.92))]
+    return wh.render_records(recs + extra)
+
+
+def test_withheld_summary_counts_without_values():
+    w = wh.withheld(wh.parse_records(_archive_with_pending()))
+    assert (w.count, w.stations, w.first, w.last) == (5, ("kartli-gori", "zemo-wind", "ruisi"), (2026, 8), (2026, 11))
+    assert not hasattr(w, "energy") and wh.withheld([]) == wh.Withheld()
+
+
+@pytest.mark.parametrize("lang", ["ka", "en"])
+def test_page_announces_pending_records_without_their_values(lang):
+    at = run(lang, _archive_with_pending())
+    text = page_text(at)
+    import html
+
+    assert html.escape(tr("wh_withheld_note", lang, last_public=("ივლ" if lang == "ka" else "Jul") + " 2026", n=5,
+              span=("აგვ 2026 - ნოე 2026" if lang == "ka" else "Aug 2026 - Nov 2026"),
+              names=", ".join(n for n in (("ქართლის ქარის ელექტროსადგური", "ზემო ქარის ელექტროსადგური",
+                                           "რუისის ქარის ელექტროსადგური") if lang == "ka" else
+                                          ("Kartli Wind Farm", "Zemo Wind Farm", "Ruisi Wind Farm"))))) in text
+    for withheld_value in ("33.27", "36.92", "0.31"):
+        assert withheld_value not in text  # pending values never reach the page
+    assert v.load  # unchanged public loader
+
+
+def test_no_withheld_note_without_pending_records():
+    at = run("en", SEED.replace(wh.OWNER, wh.VERIFIED))
+    assert "await the author" not in page_text(at)
