@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | Open-Meteo | DWD ICON global (`icon_global`) | JSON API, free non-commercial tier | hourly, 96 h | active (#62) |
 | NOAA GFS | GFS 0.25 deg | AWS Open Data `noaa-gfs-bdp-pds`, no key | 3-hourly, 0-72 h | this PR |
-| ECMWF | IFS 0.25 deg open data (CC BY 4.0) | AWS Open Data `ecmwf-forecasts`, no key | 3-hourly, 0-72 h | this PR |
+| ECMWF | IFS 0.25 deg open data (CC BY 4.0) | AWS Open Data `ecmwf-forecasts`, no key; fallback Google Cloud `ecmwf-open-data`, then `data.ecmwf.int` (19.12.2026) | 3-hourly, 0-72 h | this PR |
 | DWD | ICON-EU direct (`opendata.dwd.de`) | GRIB2, no key | hourly | next: backup channel; same model family as Open-Meteo ICON, **not an independent model** |
 | Visual Crossing | blend | API key (free tier 1,000 records/day) | hourly | next: pilot, needs the owner's free key |
 | AccuWeather | - | 14-day trial, no historical forecasts | - | not planned (no as-of history for validation) |
