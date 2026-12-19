@@ -27,9 +27,11 @@ Limits stated explicitly (QA W81, 04.12.2026):
   simulated issue (late backfill or a revision is possible). Weather inputs ARE as-of (run and
   retrieval time both checked). Live issues use the data actually held at issue time.
 * Storage is not private: the forecast-data branch of this repository is public. Backtest
-  evaluation files (past hours) are written there by the daily tournament job, and if the owner
-  enables DAY_AHEAD_ENABLED the live ledger appends next-day hourly MW there in plain text.
-  PUBLISH_FORECAST only controls the website.
+  evaluation files (past hours) are written there by the daily tournament job. Live issues are
+  SEALED (forecasting/day_ahead_seal.py, commit-reveal): at issue only a header without MW values,
+  the SHA-256 commitment and the encrypted forecast are written there; the MW values reach the
+  live ledger only after the delivery day has ended. The recorded issue time is the real one
+  (scheduled 12:00 Tbilisi, later if the run was late). PUBLISH_FORECAST only controls the website.
 """
 
 from __future__ import annotations
@@ -255,12 +257,12 @@ def backtest(obs: pd.Series, specs: list[ModelSpec], wx_specs: list[ModelSpec], 
 
 
 # ----------------------------------------------------------------------------- live issuance
-def issue_live(obs: pd.Series, out_dir: Path, now: datetime, clock: Callable[[], datetime],
-               specs: list[ModelSpec], wx_specs: list[ModelSpec], weather: T.WeatherFn | None,
-               weather_runs: list | None, source: str | None) -> dict:
-    """One immutable Day-Ahead issue per model and delivery day. Runs only at/after the reference
-    time; the real issue time (read after computing) is recorded; never rewritten (append-only,
-    idempotent by forecast_id); after the delivery day has begun nothing is issued."""
+def prepare_live(obs: pd.Series, now: datetime, clock: Callable[[], datetime], specs: list[ModelSpec],
+                 wx_specs: list[ModelSpec], weather: T.WeatherFn | None, weather_runs: list | None,
+                 source: str | None) -> dict:
+    """The live forecasts of the issue due at ``now`` (nothing is written). ``result`` is "ready"
+    with ``forecasts`` (one Forecast per model), or "not_due" / "no_recent_complete_hour" /
+    "expired". The issue time is read from ``clock`` AFTER computing, so it is the real time."""
     now_ts = pd.Timestamp(now)
     issue_day = now_ts.tz_convert(TZ).date()
     scheduled = scheduled_issue(issue_day)
@@ -271,7 +273,6 @@ def issue_live(obs: pd.Series, out_dir: Path, now: datetime, clock: Callable[[],
     if cutoff is None:
         return {"result": "no_recent_complete_hour"}
     targets = delivery_hours(issue_day)
-    existing = {r["forecast_id"] for r in read_ledger(out_dir)}
     needed = range(max(int((targets[0] - cutoff) / pd.Timedelta(hours=1)), 0),
                    int((targets[-1] - cutoff) / pd.Timedelta(hours=1)) + 1)
     X = design(y, weather, tuple(sorted(set(DESIGN_LEADS) | set(needed))))
@@ -279,16 +280,34 @@ def issue_live(obs: pd.Series, out_dir: Path, now: datetime, clock: Callable[[],
     winfo, use_wx = weather_info(weather_runs, cutoff, source, notes)
     preds = forecast_day(X, y, cutoff, targets, specs, wx_specs if use_wx else [], notes)
     issued_at = pd.Timestamp(clock())
-    if issued_at >= delivery_hours(issue_day)[0]:
+    if issued_at >= targets[0]:
         return {"result": "expired", "issued_at_utc": issued_at.isoformat()}
     timing = "on_time" if issued_at <= scheduled + LATE_AFTER else "late"
-    new = []
-    for m, p in preds.items():
+    forecasts = []
+    for m, pr in preds.items():
         w = winfo if m.endswith("+wx") else None
-        f = Forecast("live", m, issue_day, issued_at, scheduled, cutoff, [float(v) for v in p], w, timing,
-                     inputs_hash(y, cutoff, m, w), issued_at)
-        if f.forecast_id not in existing:
-            new.append(f.record())
+        forecasts.append(Forecast("live", m, issue_day, issued_at, scheduled, cutoff, [float(v) for v in pr], w,
+                                  timing, inputs_hash(y, cutoff, m, w), issued_at))
+    return {"result": "ready", "issue_day": issue_day, "scheduled": scheduled, "issued_at": issued_at,
+            "cutoff": cutoff, "timing": timing, "forecasts": forecasts, "notes": notes, "weather": winfo}
+
+
+def issue_live(obs: pd.Series, out_dir: Path, now: datetime, clock: Callable[[], datetime],
+               specs: list[ModelSpec], wx_specs: list[ModelSpec], weather: T.WeatherFn | None,
+               weather_runs: list | None, source: str | None) -> dict:
+    """One immutable Day-Ahead issue per model and delivery day. Runs only at/after the reference
+    time; the real issue time (read after computing) is recorded; never rewritten (append-only,
+    idempotent by forecast_id); after the delivery day has begun nothing is issued.
+
+    PLAINTEXT ledger at issue time: not used by the live workflow, which issues through
+    forecasting.day_ahead_seal (commit-reveal) and writes MW values to this ledger only after the
+    delivery day has ended (append_ledger)."""
+    p = prepare_live(obs, now, clock, specs, wx_specs, weather, weather_runs, source)
+    if p["result"] != "ready":
+        return p
+    existing = {r["forecast_id"] for r in read_ledger(out_dir)}
+    issue_day, issued_at, cutoff, timing, notes = p["issue_day"], p["issued_at"], p["cutoff"], p["timing"], p["notes"]
+    new = [f.record() for f in p["forecasts"] if f.forecast_id not in existing]
     path = out_dir / LEDGER / f"{issue_day:%Y-%m}.jsonl"
     if new:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -298,6 +317,18 @@ def issue_live(obs: pd.Series, out_dir: Path, now: datetime, clock: Callable[[],
     return {"result": "issued" if new else "already_issued", "timing": timing, "records": len(new),
             "issued_at_utc": issued_at.isoformat(), "data_cutoff_utc": cutoff.isoformat(),
             "target_date": (issue_day + timedelta(days=1)).isoformat(), "notes": notes}
+
+
+def append_ledger(out_dir: Path, records: list[dict]) -> int:
+    """Append records not yet in the ledger (idempotent by forecast_id; never rewrites a line)."""
+    existing = {r["forecast_id"] for r in read_ledger(out_dir)}
+    new = [r for r in records if r["forecast_id"] not in existing]
+    for r in new:
+        path = out_dir / LEDGER / f"{date.fromisoformat(r['target_date']) - timedelta(days=1):%Y-%m}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(r, sort_keys=True) + "\n")
+    return len(new)
 
 
 def read_ledger(out_dir: Path) -> list[dict]:
