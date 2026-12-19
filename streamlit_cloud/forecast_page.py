@@ -250,7 +250,9 @@ def _day_ahead_contract(rep: dict | None, lang: str) -> None:
         tr("fc_da_col_energy", lang): [fmt(r["energy"]["mean_abs_mwh"], 0) for r in rows],
         tr("fc_da_col_low", lang): [fmt(r["low_wind"]["mae"]) for r in rows],
         tr("fc_da_col_high", lang): [fmt(r["high_generation"]["mae"]) for r in rows],
-        tr("fc_da_col_ramp", lang): [fmt(r["ramps"]["direction_hit_rate"], 2) for r in rows],
+        tr("fc_da_col_ramp_sign", lang): [fmt(r["ramps"].get("sign_hit_rate"), 2) for r in rows],
+        tr("fc_da_col_ramp", lang): [fmt(r["ramps"].get("sign_and_half_magnitude_hit_rate",
+                                                        r["ramps"].get("direction_hit_rate")), 2) for r in rows],
         tr("fc_col_ci", lang): ["-" if not r.get("skill_90ci") else f"{r['skill_90ci'][0]:+.2f} ... {r['skill_90ci'][1]:+.2f}"
                                 for r in rows],
     }), hide_index=True, width="stretch")
