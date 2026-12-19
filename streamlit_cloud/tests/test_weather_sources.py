@@ -4,6 +4,7 @@ ecCodes' own GRIB2 sample (no network)."""
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 from datetime import timezone, UTC, datetime, timedelta
@@ -155,7 +156,7 @@ def test_collect_stores_canonical_table_once_with_provenance(tmp_path):
     assert res["result"] == "stored"
     n = s3.requests
     assert ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), now, steps)["result"] == "unchanged"
-    assert s3.requests - n <= 2  # only the availability probe, no data download
+    assert s3.requests - n <= 3  # mirror probe + availability probe, no data download
     df = ws.load_run(tmp_path, "ecmwf", RUN)
     k = df[(df.point == "kartli_ruisi") & (df.valid_utc == RUN + timedelta(hours=3))].set_index("variable")["value"]
     assert k["temperature_2m"] == pytest.approx(10.0) and k["pressure_msl"] == pytest.approx(1013.0)
@@ -363,7 +364,7 @@ def test_skipped_schedule_runs_are_backfilled_newest_first_with_real_retrieval_t
     assert entry[mid.isoformat()]["backfilled"] is True and entry[new.isoformat()]["backfilled"] is False
     n = s3.requests
     again = ws.collect(tmp_path, "ecmwf", ws.Http(s3.get, sleep=lambda s: None), new + timedelta(hours=8), steps)
-    assert again["result"] == "unchanged" and s3.requests - n <= 2
+    assert again["result"] == "unchanged" and s3.requests - n <= 3  # + the mirror probe
 
 
 def test_backfill_is_bounded_and_never_reaches_before_the_first_stored_run(tmp_path):
@@ -627,7 +628,7 @@ def test_time_budget_stops_cleanly_with_progress(tmp_path):
     now = RUN + timedelta(hours=8)
     ticks = iter(range(10_000))
     res = ws.collect(tmp_path, "ecmwf", ws.Http(FakeS3(steps).get, sleep=lambda s: None), now, steps,
-                     clock=lambda: now, budget_s=5, monotonic=lambda: float(next(ticks)))
+                     clock=lambda: now, budget_s=7, monotonic=lambda: float(next(ticks)))  # 2 ticks: mirror probe
     assert res["result"] == "partial" and 0 < res["messages_kept"] < 33 and "time budget" in res["error"]
 
 
@@ -1218,3 +1219,93 @@ def test_w82_3_slow_trickling_body_is_cut_at_the_total_deadline():
         with pytest.raises(ws.BudgetExceeded):
             http.fetch("https://example.invalid/f.grib2", (0, 999))
     assert clock.t <= 100 + 20  # at most one chunk wait past the deadline
+
+
+class Mirrored:
+    """The same FakeS3 files served under every ECMWF mirror; ``down`` mirrors answer 503."""
+
+    def __init__(self, steps, down=()):
+        self.s3, self.down, self.hits = FakeS3(steps), set(down), {}
+
+    def get(self, url, headers):
+        base = next(m for m in ws.ECMWF_MIRRORS if url.startswith(m + "/"))
+        self.hits[base] = self.hits.get(base, 0) + 1
+        if base in self.down:
+            return 503, b"", {}
+        return self.s3.get(ws.ECMWF_MIRRORS[0] + url[len(base):], headers)
+
+
+@pytest.mark.parametrize("down,expect", [((), 0), ((ws.ECMWF_MIRRORS[0],), 1), (ws.ECMWF_MIRRORS[:2], 2)])
+def test_ecmwf_falls_back_to_the_next_mirror_in_owner_order(tmp_path, down, expect):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    srv = Mirrored(steps, down)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(srv.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    mirror = ws.ECMWF_MIRRORS[expect]
+    assert res["result"] == "stored" and res["mirror"] == mirror
+    assert len(res.get("mirror_notes", [])) == expect
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    assert entry["mirror"] == mirror
+    log = json.loads(gzip.decompress((tmp_path / ws.ROOT / "ecmwf" / entry["evidence"]).read_bytes()))
+    assert log and all(r["url"].startswith(mirror + "/") for r in log)  # every byte from ONE mirror
+    for m in down:  # an unavailable mirror costs only the short probe
+        assert srv.hits[m] <= ws.MIRROR_PROBE_ATTEMPTS
+    assert ws.ecmwf_file(RUN, 0, "index").startswith(ws.ECMWF_MIRRORS[0])  # reset after the call
+
+
+def test_ecmwf_all_mirrors_down_fails_visibly_on_the_primary(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    srv = Mirrored(steps, ws.ECMWF_MIRRORS)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(srv.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert res["result"] == "no_complete_run" and res["mirror"] == ws.ECMWF_MIRRORS[0]
+    assert len(res["mirror_notes"]) == 3
+
+
+def test_mirror_probe_skips_unpublished_cycles_but_not_the_mirror():
+    steps = (0, 3, 6)
+    srv = Mirrored(steps)
+    now = RUN + timedelta(hours=8)  # newest cycle (RUN+6h) is not published: 404, then RUN answers
+    mirror, notes = ws.choose_ecmwf_mirror(ws.Http(srv.get, sleep=lambda s: None), now, steps)
+    assert mirror == ws.ECMWF_MIRRORS[0] and notes == []
+
+
+def test_gfs_is_unaffected_by_ecmwf_mirrors():
+    assert ws.gfs_file(RUN, 3).startswith(ws.GFS_BASE)
+
+
+class IndexOnly(Mirrored):
+    """19.12.2026 pattern: the primary answers index requests but every GRIB range gets 503."""
+
+    def get(self, url, headers):
+        if url.startswith(ws.ECMWF_MIRRORS[0] + "/") and url.endswith(".grib2") and "Range" in headers:
+            self.hits["grib503"] = self.hits.get("grib503", 0) + 1
+            return 503, b"", {}
+        return super().get(url, headers)
+
+
+def test_ecmwf_fails_over_during_download_when_the_primary_breaks_mid_run(tmp_path):
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    srv = IndexOnly(steps)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(srv.get, sleep=lambda s: None), now, steps, clock=lambda: now)
+    assert res["result"] == "stored" and res["mirror"] == ws.ECMWF_MIRRORS[1]
+    assert any("unavailable during download" in n for n in res["mirror_notes"])
+    entry = json.loads((tmp_path / ws.ROOT / "ecmwf" / "manifest.json").read_text())["runs"][0]
+    log = json.loads(gzip.decompress((tmp_path / ws.ROOT / "ecmwf" / entry["evidence"]).read_bytes()))
+    assert entry["mirror"] == ws.ECMWF_MIRRORS[1] and all(r["url"].startswith(ws.ECMWF_MIRRORS[1]) for r in log)
+    assert "unavailable" not in res
+
+
+def test_ecmwf_reaches_the_third_mirror_when_the_second_breaks_too(tmp_path):
+    class TwoBroken(Mirrored):
+        def get(self, url, headers):
+            if url.endswith(".grib2") and "Range" in headers and not url.startswith(ws.ECMWF_MIRRORS[2]):
+                return 503, b"", {}
+            return super().get(url, headers)
+    steps = (0, 3, 6)
+    now = RUN + timedelta(hours=8)
+    res = ws.collect(tmp_path, "ecmwf", ws.Http(TwoBroken(steps).get, sleep=lambda s: None), now, steps,
+                     clock=lambda: now)
+    assert res["result"] == "stored" and res["mirror"] == ws.ECMWF_MIRRORS[2]
+    assert sum("unavailable during download" in n for n in res["mirror_notes"]) == 2
