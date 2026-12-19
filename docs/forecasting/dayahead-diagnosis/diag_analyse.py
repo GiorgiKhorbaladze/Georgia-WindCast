@@ -16,7 +16,7 @@ L = H[(H.model_id == "lightgbm+wx") & H.actual_mw.notna()].copy()
 def tab(g, by):
     return g.groupby(by, observed=True).agg(n=("e", "size"), mae=("e", lambda x: x.abs().mean()), bias=("e", "mean"),
                                            f=("forecast_mw", "mean"), a=("actual_mw", "mean")).round(1)
-print("\n[1] actual regime"); 
+print("\n[1] actual regime");
 for m, g in (("PC", P), ("LGB", L)):
     g = g.assign(reg=pd.cut(g.actual_mw, [-np.inf, 10, 150, np.inf], labels=["<10", "10-150", ">150"]))
     print(m); print(tab(g, "reg").to_string())
