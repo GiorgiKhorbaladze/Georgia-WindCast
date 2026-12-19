@@ -105,3 +105,73 @@ Selection and calibration use only delivery days ending at least 2 days before t
 1. **Re-evaluate after Ruisi's test phase.** The test phase ends about 23-26.12 according to the owner. Then use the common GFS/ECMWF/ICON intersection cohort.
 2. **Monitor the high-forecast calibration.** Watch the `high_forecast` metric and the 100-150 MW forecast bin rather than the actual-selected regime.
 3. **Wait for an independent capacity record.** A registry-based availability adjustment can be considered only once Ruisi's available capacity is officially documented.
+
+## 4. Restriction-aware evaluation and the curtailment-free scenario (owner clarification, 19.12.2026)
+
+**Scenario.** The owner asks for forecasts of **unconstrained delivered wind MW**, assuming no dispatch restriction of wind in future delivery periods. This is a **working forecasting assumption, not a verified guarantee**. It needs no change to forecast-time inputs: no model uses restriction information. Historical restriction tags are used **only** for training-sample eligibility and evaluation strata, never as a forecast feature.
+
+**Source and its limits.**
+- The source is an owner-supplied summary of **planned** proportional generation restrictions on 17-30.11.2026: 13 days and 140 h, with planned percentages of 10-40%.
+- Hours are in local Tbilisi time and treated as `[start, end)`. The row hours add up to the stated total of 140 h.
+- The summary is a planned schedule, not dispatcher-implemented times. The actual restricted energy exceeded the plan, and implemented times and percentages may differ. Every result is therefore also shown with each window widened by ±1 h.
+- The restriction covered all generation proportionally, not wind alone. The summary contains no plant-level or wind-specific values.
+- The GSE series used here is the national wind total. **No energy is attributed to Ruisi, Kartli or Zemo, nor to wind as a whole.**
+- December restriction hours were not supplied, so December labels have unknown status.
+- The tag file is not committed. Only the aggregate results below are published.
+
+**Observed signature, national wind only.** Analysis-time ICON hub wind was mapped through a power curve fitted on 08-18.12. Hours with an expected output above 40 MW give:
+
+| Hours | Hours, days | Actual / curve |
+|---|---|---:|
+| Planned restriction hours | 70 h, 9 days | 0.78 |
+| Same days, outside restriction ±1 h | 56 h, 10 days | 0.99 |
+
+This is **consistent with** reduced wind injection during the planned windows. It is not a measurement of curtailed wind energy, and no counterfactual MW is derived from it.
+
+**Training-eligibility experiment.**
+- **Model.** Power Curve + ICON, 21-day window, same backtest. Test days 24.11-18.12: 22 days and 528 h.
+- **Evaluation hours.** All variants are scored on the **same 446 h**, which excludes the planned windows ±1 h.
+- **Variants.** Each one drops a different set of restriction hours from training only:
+  - `full`: no exclusion;
+  - `excl_planned`: the planned hours;
+  - `excl_pm1h`: the planned hours ±1 h;
+  - `excl_days`: all hours of every restriction day.
+
+| Segment | Hours | full MAE / bias | excl_planned | excl_pm1h | excl_days |
+|---|---:|---|---|---|---|
+| All | 446 | 28.6 / -10.5 | 29.0 / -6.8 | 28.0 / -5.1 | 40.3 / -22.6 |
+| Forecast > 150 MW (known at issue) | 86 | 26.9 / -5.2 | 28.0 / +4.1 | 27.8 / +6.5 | 29.0 / +8.8 |
+| Actual > 150 MW (evaluation only) | 132 | 47.2 / -43.8 | 44.0 / -37.1 | 40.6 / -33.3 | 79.5 / -72.5 |
+| Actual > 150 MW, target ≤ 07.12 | 64 | 75.1 / -75.1 | 67.6 / -67.6 | 61.2 / -61.1 | 139.8 / -137.8 |
+| Actual > 150 MW, target ≥ 08.12 | 68 | 20.9 / -14.3 | 21.8 / -8.5 | 21.3 / -7.1 | 22.7 / -11.1 |
+
+ΔMAE vs `full`, with a 95% paired day-block bootstrap CI over the 22 days:
+
+| Variant | ΔMAE (MW) | 95% CI |
+|---|---:|---|
+| `excl_planned` | +0.41 | [-2.01, +2.46] |
+| `excl_pm1h` | -0.59 | [-3.67, +1.99] |
+| `excl_days` | +11.74 | [+2.25, +24.73] |
+
+**Reading.**
+1. **Restricted labels explain a minority of the high-generation underprediction.**
+   - Excluding them reduces the high-hour bias by about 7-14 MW.
+   - About -61 MW remains on target days up to 07.12.
+   - The overall MAE change is not distinguishable from zero.
+2. **Excluding whole restriction days makes results much worse.**
+   - The 21-day window then falls back on early-November hours, when the fleet produced even less at the same wind.
+   - This supports the fleet-regime explanation (Ruisi's phased commissioning) as the dominant cause.
+   - Restriction hours inside the evaluation would lower the actuals, which would produce overprediction, not the observed underprediction.
+3. **Ruisi's phased commissioning cannot be separated plant by plant with the national series.**
+   - Untagged hours on 17-23.11 still ran at 0.77 of the December curve (19 h, a small sample).
+   - Untagged hours on 24-30.11 ran at 1.06, and all hours on 01-07.12 at 1.04.
+   - This is a fleet-level step change. A capacity or availability record is needed to attribute it.
+
+**Decision.**
+- The serving model is unchanged. The best variant (`excl_pm1h`) is not a robust improvement.
+- If dispatcher-implemented, timestamped restriction records become available, use them for confirmed hours:
+  - drop those hours from training;
+  - report them as missing for the unconstrained target, never imputed.
+- This cohort is a hindcast and is **not** operational validation.
+
+**Reproduce.** Run `curtail.py <data> <forecast-data copy> <tags.csv> <out>`, then `curtail_eval.py <out>` and `curtail_signature.py <out>`. Inputs are the same as in section 0. The tags CSV has the columns `date,start_local,end_local,pct`.
