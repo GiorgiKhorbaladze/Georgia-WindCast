@@ -3,7 +3,8 @@
 Sources (no API key, no cost; AWS Open Data mirrors of the official model output):
 
 * ``gfs`` - NOAA GFS 0.25 deg, ``noaa-gfs-bdp-pds`` bucket (``.idx`` byte index per file).
-* ``ecmwf`` - ECMWF IFS open data 0.25 deg (CC BY 4.0), ``ecmwf-forecasts`` bucket (JSON index).
+* ``ecmwf`` - ECMWF IFS open data 0.25 deg (CC BY 4.0), ``ecmwf-forecasts`` bucket (JSON index); fallback
+  to the Google Cloud mirror, then data.ecmwf.int (ECMWF_MIRRORS, owner decision 19.12.2026).
 
 Only the needed GRIB2 messages are downloaded (HTTP Range from the index offsets), decoded with
 ecCodes and read at the grid point nearest to each of forecasting.features.POINTS. The result is
@@ -60,6 +61,11 @@ class BudgetExceeded(SourceError):
     """The per-source time budget of this call is used up (checked before every request and sleep)."""
 
 
+class Unavailable(SourceError):
+    """Retries ran out on throttling / server errors / transport failures (429, 500, 503, OSError):
+    the provider endpoint is unavailable now, as opposed to a definite answer such as 404."""
+
+
 class VersionChanged(SourceError):
     """The provider object changed while we were reading it (If-Match failed or a new validator)."""
 
@@ -78,13 +84,14 @@ class Http:
     bytes: int = 0
     deadline: float | None = None
     monotonic: Callable[[], float] = time.monotonic
+    attempts: int = 8
 
     def fetch(self, url: str, rng: tuple[int, int] | None = None, headers: dict | None = None) -> tuple[bytes, dict]:
         h = dict(headers or {})
         if rng:
             h["Range"] = f"bytes={rng[0]}-{rng[1]}"
         last = None
-        for attempt in range(8):
+        for attempt in range(self.attempts):
             if self.deadline is not None and self.monotonic() > self.deadline:
                 raise BudgetExceeded(f"time budget for this call used before {url}")
             try:
@@ -107,7 +114,7 @@ class Http:
                 self.sleep(wait)
                 continue
             raise SourceError(f"http {status} for {url}")
-        raise SourceError(f"gave up after retries (last: {last}): {url}")
+        raise Unavailable(f"gave up after retries (last: {last}): {url}")
 
 
 def stream_get(client, http_ref: Callable[[], Http]) -> Callable[[str, dict], tuple[int, bytes, dict]]:
@@ -168,12 +175,18 @@ def parse_gfs_idx(text: str, url: str, step: int, total_size: int | None = None)
 
 # --- ECMWF ----------------------------------------------------------------------------------
 ECMWF_BASE = "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"
+# Official distribution points of the SAME ECMWF open-data files (CC BY 4.0), in order of preference
+# (owner decision 19.12.2026, after the AWS bucket answered 503 on every GET for over a day): the AWS
+# bucket, the Google Cloud mirror, then ECMWF's own server, which ECMWF asks heavy users to spare.
+# All three were checked on 19.12.2026 to serve identical paths, byte ranges, ETag and If-Match (412).
+ECMWF_MIRRORS = (ECMWF_BASE, "https://storage.googleapis.com/ecmwf-open-data", "https://data.ecmwf.int/forecasts")
+_ecmwf_active = [ECMWF_BASE]  # the mirror of the current collect call (set and reset by collect)
 ECMWF_FIELDS = {"msl": "msl", "sp": "sp", "2t": "t2", "2d": "td2", "10u": "u10", "10v": "v10", "100u": "u100",
                 "100v": "v100", "10fg": "gust", "tp": "tp", "tcc": "tcc"}
 
 
-def ecmwf_file(run: datetime, step: int, ext: str) -> str:
-    return (f"{ECMWF_BASE}/{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/"
+def ecmwf_file(run: datetime, step: int, ext: str, base: str | None = None) -> str:
+    return (f"{base or _ecmwf_active[0]}/{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/"
             f"{run:%Y%m%d%H}0000-{step}h-oper-fc.{ext}")
 
 
@@ -574,8 +587,51 @@ def _complete(source: str, run: datetime, http: Http, steps: tuple[int, ...]) ->
         return True
     except BudgetExceeded:  # out of time is not "not published": the call stops (W82-3)
         raise
+    except Unavailable:
+        if source == "ecmwf":  # an outage is not "not published": the mirror fallback must see it (W87-1)
+            raise
+        return False
     except SourceError:
         return False
+
+
+MIRROR_PROBE_ATTEMPTS = 3  # ~3 s of back-off before a mirror counts as unavailable
+
+
+def choose_ecmwf_mirror(http: Http, now: datetime, steps: tuple[int, ...] = STEPS) -> tuple[str, list[str]]:
+    """The first mirror in ECMWF_MIRRORS that answers. Each is probed on the newest cycles' last-step
+    index with a short retry budget: an answer (200/206) selects it, a definite miss (e.g. 404, not yet
+    published there) tries the next older cycle, and Unavailable (503/429/500/transport) skips the
+    mirror. Returns (mirror, notes); if none answers, the primary is returned so the normal path
+    reports the failure exactly as before. All files of one call come from ONE mirror, so every
+    object's ETag binding and the recorded URLs stay exact."""
+    notes = []
+    base = now.replace(minute=0, second=0, microsecond=0)
+    base -= timedelta(hours=base.hour % 6)
+    for mirror in ECMWF_MIRRORS:
+        probe = Http(http.get, http.sleep, deadline=http.deadline, monotonic=http.monotonic,
+                     attempts=MIRROR_PROBE_ATTEMPTS)
+        verdict = "nothing published in the backfill window"
+        try:
+            for k in range(BACKFILL_CYCLES):
+                try:
+                    probe.fetch(ecmwf_file(base - timedelta(hours=6 * k), steps[-1], "index", mirror), (0, 0))
+                    verdict = None
+                    break
+                except Unavailable as exc:
+                    verdict = f"unavailable ({exc})"[:200]
+                    break
+                except BudgetExceeded:
+                    raise
+                except SourceError:
+                    continue
+        finally:
+            http.requests += probe.requests
+            http.bytes += probe.bytes
+        if verdict is None:
+            return mirror, notes
+        notes.append(f"{mirror}: {verdict}")
+    return ECMWF_MIRRORS[0], notes
 
 
 def missing_runs(source: str, http: Http, now: datetime, stored: set[str],
@@ -645,6 +701,73 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
                 old.unlink()
         except ValueError:
             continue
+    if source == "ecmwf":
+        return _collect_ecmwf(out, http, now, steps, clock, deadline, monotonic, root)
+    res = _collect(out, source, http, now, steps, clock, deadline, monotonic, root)
+    res.pop("unavailable", None)
+    return res
+
+
+def _unavailable(exc: BaseException | None) -> bool:
+    while exc is not None:
+        if isinstance(exc, Unavailable):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+def _collect_ecmwf(out: Path, http: Http, now: datetime, steps: tuple[int, ...], clock: Callable[[], datetime],
+                   deadline: float | None, monotonic: Callable[[], float], root: Path) -> dict:
+    """ECMWF with mirror fallback. The first answering mirror is chosen by a short probe; if it then
+    becomes unavailable DURING the download (seen 19.12.2026: the AWS index answered while every GRIB
+    range got 503), the call continues on the next mirror in ECMWF_MIRRORS while the time budget lasts.
+    Each attempt reads all files of a run from ONE mirror; progress cached from another mirror is not
+    mixed in (cache keys carry the full URL), so recorded URLs and ETag bindings stay exact."""
+    mirror, notes = choose_ecmwf_mirror(http, now, steps)
+    order = list(ECMWF_MIRRORS[ECMWF_MIRRORS.index(mirror):])
+    tried: list[tuple[dict, SourceError | None, str]] = []
+    res, err, usable = {}, None, False
+    for i, m in enumerate(order):
+        _ecmwf_active[0] = m
+        try:
+            res, err = _collect(out, "ecmwf", http, now, steps, clock, deadline, monotonic, root), None
+        except BudgetExceeded:
+            raise
+        except SourceError as exc:
+            res, err = {}, exc
+        finally:
+            _ecmwf_active[0] = ECMWF_BASE
+        mirror = m
+        unavailable = (err is not None and _unavailable(err)) or bool(res.get("unavailable"))
+        if i == 0:
+            usable = not unavailable  # first mirror: any non-outage outcome is reported exactly as before
+        else:  # a fallback counts only if it stored, progressed or confirms nothing is missing
+            usable = not unavailable and err is None and res.get("result") in ("stored", "partial", "unchanged")
+        if usable:
+            break
+        tried.append((res, err, m))
+        what = "unavailable" if unavailable else "no usable answer"
+        notes.append(f"{m}: {what} ({str(err or res.get('error') or res.get('result'))[:160]})")
+        if deadline is not None and monotonic() > deadline:
+            break  # out of time: the remaining mirrors are tried on the next call
+    if not usable:
+        # no mirror gave a usable answer (W87-2): report progress if any mirror made some, else the
+        # FIRST mirror's own outcome, so the primary evidence is kept
+        res, err, mirror = next(((r, e, m) for r, e, m in tried if r.get("result") == "partial"), tried[0])
+    if err is not None:
+        if notes:
+            raise SourceError(f"{err} [mirrors: {'; '.join(notes)}]"[:900]) from err
+        raise err
+    res.pop("unavailable", None)
+    res["mirror"] = mirror
+    if notes:
+        res["mirror_notes"] = notes
+    return res
+
+
+def _collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int, ...],
+             clock: Callable[[], datetime], deadline: float | None, monotonic: Callable[[], float],
+             root: Path) -> dict:
     manifest_path = root / "manifest.json"
     manifest = _load(manifest_path)
     stored = {r["run"] for r in manifest.get("runs", [])}
@@ -679,7 +802,7 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
                 break  # the newest run is stored; the historical one resumes next time
             return {"source": source, "result": "partial", "run": run.isoformat(), "attempts": part["attempts"],
                     "new_messages": exc.new, "messages_kept": len(part["messages"]), "error": part["last_error"],
-                    "bytes": http.bytes, "requests": http.requests}
+                    "bytes": http.bytes, "requests": http.requests, "unavailable": _unavailable(exc)}
         reused = len(res.messages) - res.new  # messages taken from earlier attempts, still version-valid
         retrieved = clock()  # after the LAST message of the run: the run is available only from now
         root.mkdir(parents=True, exist_ok=True)
@@ -699,6 +822,8 @@ def collect(out: Path, source: str, http: Http, now: datetime, steps: tuple[int,
                      values=int(len(res.frame)), bytes=http.bytes, requests=http.requests,
                      backfilled=run < newest,  # historical: older than the newest complete run
                      attempts=part["attempts"], resumed_messages=reused, first_started=part["first_started"])
+        if source == "ecmwf":
+            entry["mirror"] = _ecmwf_active[0]  # where every byte of this run came from
         runs = [r for r in _load(manifest_path).get("runs", []) if r["run"] != entry["run"]] + [entry]
         manifest_path.write_text(json.dumps({"source": source, "runs": sorted(runs, key=lambda r: r["run"])},
                                             indent=1) + "\n")  # written per run: a later failure keeps it
