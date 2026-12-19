@@ -111,8 +111,16 @@ Selection and calibration use only delivery days ending at least 2 days before t
 **Scenario.** The owner asks for forecasts of **unconstrained delivered wind MW**, assuming no dispatch restriction of wind in future delivery periods. This is a **working forecasting assumption, not a verified guarantee**. It needs no change to forecast-time inputs: no model uses restriction information. Historical restriction tags are used **only** for training-sample eligibility and evaluation strata, never as a forecast feature.
 
 **Source and its limits.**
-- The source is an owner-supplied summary of **planned** proportional generation restrictions on 17-30.11.2026: 13 days and 140 h, with planned percentages of 10-40%.
-- Hours are in local Tbilisi time and treated as `[start, end)`. The row hours add up to the stated total of 140 h.
+- The source is one owner-supplied document version: a summary of **planned** proportional generation restrictions on 17-30.11.2026, covering 13 days with planned percentages of 10-40%.
+- Hours are in local Tbilisi time and treated as `[start, end)`. **Provenance of the 140 h:**
+  - In this version, the per-row windows add up to 140 h. That equals the per-day hour column and the document's own total.
+  - Other owner materials gave a different headline count (136 h) and different windows for some days. These have not been reconciled with this version.
+  - 140 h is therefore the planned count **in the version used**, not an independently verified schedule.
+- Four quantities are kept distinct; only (a) and (c) are used, and none is substituted for another:
+  - (a) planned restriction windows;
+  - (b) dispatcher-implemented events, which are not available;
+  - (c) measured national wind MW;
+  - (d) counterfactual unconstrained wind MW, which is unobserved and never imputed.
 - The summary is a planned schedule, not dispatcher-implemented times. The actual restricted energy exceeded the plan, and implemented times and percentages may differ. Every result is therefore also shown with each window widened by ±1 h.
 - The restriction covered all generation proportionally, not wind alone. The summary contains no plant-level or wind-specific values.
 - The GSE series used here is the national wind total. **No energy is attributed to Ruisi, Kartli or Zemo, nor to wind as a whole.**
@@ -130,7 +138,9 @@ This is **consistent with** reduced wind injection during the planned windows. I
 
 **Training-eligibility experiment.**
 - **Model.** Power Curve + ICON, 21-day window, same backtest. Test days 24.11-18.12: 22 days and 528 h.
-- **Evaluation hours.** All variants are scored on the **same 446 h**, which excludes the planned windows ±1 h.
+- **Evaluation hours.** All variants are scored on the **same 446 h: hours outside the identified November planned restriction windows ±1 h**.
+  - These are **not** verified physically uncurtailed hours.
+  - 240 of them (10 target days, 01-13.12) fall in a period for which owner materials indicate restrictions, but no reconciled hour-level schedule was used here.
 - **Variants.** Each one drops a different set of restriction hours from training only:
   - `full`: no exclusion;
   - `excl_planned`: the planned hours;
@@ -152,6 +162,22 @@ This is **consistent with** reduced wind injection during the planned windows. I
 | `excl_planned` | +0.41 | [-2.01, +2.46] |
 | `excl_pm1h` | -0.59 | [-3.67, +1.99] |
 | `excl_days` | +11.74 | [+2.25, +24.73] |
+
+**December sensitivity (conservative).** This drops all target days 01-13.12. 206 h and 12 days remain.
+
+| Variant | ΔMAE vs `full` (MW) | 95% CI |
+|---|---:|---|
+| `excl_planned` | +1.33 | [+0.16, +2.79] |
+| `excl_pm1h` | +0.07 | [-1.00, +0.94] |
+
+On the same 206 h:
+
+| Variant | MAE | Bias | High-actual bias (60 h) |
+|---|---:|---:|---:|
+| `full` | 31.9 | -15.1 | -47.9 |
+| `excl_pm1h` | 32.0 | -12.6 | -45.4 |
+
+The conclusion does not change: excluding restriction labels from training gives no robust gain.
 
 **Reading.**
 1. **Restricted labels explain a minority of the high-generation underprediction.**
