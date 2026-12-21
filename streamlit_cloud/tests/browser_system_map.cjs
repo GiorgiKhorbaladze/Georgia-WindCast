@@ -158,7 +158,9 @@ async function exercise(browser, dimensions, english, fallback) {
         return {
           state: doc.querySelector('#mode').dataset.status,
           wind: doc.querySelector('#wind').innerText,
-          provisional: !doc.querySelector('#wind-quality').hidden,
+          provisional: doc.querySelector('#wind-quality').dataset.provisional === 'true',
+          qualityShown: !doc.querySelector('#wind-quality').hidden,
+          modeShown: !doc.querySelector('#mode').hidden,
           imports: doc.querySelector('#imports strong').innerText,
           closure: doc.querySelector('#closure').innerText,
           note: doc.querySelector('#closure-note').hidden ? null : doc.querySelector('#closure-note').innerText,
@@ -175,16 +177,14 @@ async function exercise(browser, dimensions, english, fallback) {
       } finally { render(original); }
     });
     assert.equal(scenarios.difference.closure, differenceLabel + ' · +16.97 MW');
-    assert.match(scenarios.difference.note, /Arithmetic comparison of the raw published figures only/);
-    assert.match(scenarios.difference.note, /as shown on GSE's website/);  // Issue #74 method note
+    assert.equal(scenarios.difference.note, null);  // method and arithmetic notes removed (owner 21.12.2026)
     assert.match(scenarios.legacy.note, /before the GSE website method was adopted/);
     assert.equal(scenarios.missing.state, 'stale');
     assert.equal(scenarios.missing.wind, '0');
-    assert(scenarios.missing.provisional);
+    assert(scenarios.missing.provisional && !scenarios.missing.qualityShown);  // flag kept, text not shown
     assert.equal(scenarios.missing.imports, '-');
     assert.equal(scenarios.missing.closure, 'Balance check unavailable');
-    assert.match(scenarios.missing.note, /as shown on GSE's website/);
-    assert.doesNotMatch(scenarios.missing.note, /Arithmetic/);
+    assert.equal(scenarios.missing.note, null);
     assert.equal(scenarios.empty.state, 'unavailable');
     assert.equal(scenarios.empty.wind, '-');
     assert(scenarios.empty.playbackDisabled);

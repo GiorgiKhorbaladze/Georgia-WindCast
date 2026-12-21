@@ -63,9 +63,8 @@ def render(lang: str) -> None:
     if df.empty:
         st.info(tr("wh_empty", lang))
         return
-    ui.note(tr("wh_energy_note", lang))
-    origin = tr("wh_origin_archive" if loaded.origin == "archive" else "wh_origin_seed", lang)
-    st.caption(origin)
+    if loaded.origin != "archive":
+        st.caption(tr("wh_origin_seed", lang))
     if loaded.error:
         st.warning(tr("wh_origin_error", lang))
     kpis(df, lang)
@@ -75,7 +74,6 @@ def render(lang: str) -> None:
         span = label(*w.first, lang) + ("" if w.first == w.last else " - " + label(*w.last, lang))
         ui.note(tr("wh_withheld_note", lang, last_public=label(*lp, lang), n=w.count, span=span,
                    names=", ".join(name(s, lang) if s in wh.STATION_BY_ID else s for s in w.stations)))
-    st.caption(tr("wh_legend", lang))
 
     st.subheader(tr("wh_monthly", lang))
     years = sorted(df.year.unique(), reverse=True)
@@ -93,9 +91,6 @@ def render(lang: str) -> None:
     st.subheader(tr("wh_annual", lang))
     ann = v.annual(df[df.station_id.isin(chosen)])
     ui.chart(annual_figure(ann, lang))
-    partial = sorted(int(y) for y in ann[~ann.complete].year.unique())
-    if partial:
-        ui.note(tr("wh_partial_note", lang, years=", ".join(map(str, partial))))
 
     left, right = st.columns(2)
     with left:
@@ -110,7 +105,6 @@ def render(lang: str) -> None:
     st.subheader(tr("wh_cumulative", lang))
     picks = st.multiselect(tr("wh_years", lang), sorted(df.year.unique()), default=years[:3], key="wh_cum")
     ui.chart(cumulative_figure(df, picks, chosen, lang))
-    ui.note(tr("wh_cum_note", lang))
 
     st.subheader(tr("wh_coverage", lang))
     for c in v.coverage(df):
@@ -132,7 +126,6 @@ def render(lang: str) -> None:
     d1.download_button(tr("wh_csv", lang), v.to_csv(shown), "wind_monthly_gwh.csv", "text/csv", key="wh_csv")
     d2.download_button(tr("wh_xlsx", lang), v.to_xlsx(shown), "wind_monthly_gwh.xlsx",
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="wh_xlsx")
-    ui.note(tr("wh_method", lang))
 
 
 def kpis(df: pd.DataFrame, lang: str) -> None:

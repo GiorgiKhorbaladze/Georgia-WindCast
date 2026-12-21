@@ -5,12 +5,10 @@ const words = {
     title: "Wind generation", consumption: "Consumption", generation: "Total generation", import: "Imports",
     export: "Exports", hydro: "Hydro", thermal: "Thermal", wind: "Wind", solar: "Solar",
     expand: "⛶ Fullscreen", exit: "⛶ Exit fullscreen", latest: "Latest", play: "Play", pause: "Pause",
-    historical: "Historical playback", recent: "Recent source period", unconfirmed: "Quality unconfirmed",
+    historical: "Historical playback", recent: "Recent source period", unconfirmed: "",
     stale: "Stale reading", unavailable: "Unavailable", trend: "24 h wind trend", source: "GSE source time",
-    retrieved: "Retrieved", balance: "National balance", closure: "Difference between published balance figures",
+    retrieved: "Retrieved", balance: "Power system balance", closure: "Difference between published balance figures",
     closureFormula: "Generation + tie-line net flow (individual lines) − XML total consumption",
-    closureNote: "Arithmetic comparison of the raw published figures only. Measuring grid imbalance requires separate system data.",
-    method: "Consumption, imports and exports as shown on GSE's website: consumption = generation + imports − exports (derived, not the XML total).",
     legacy: "This period was stored before the GSE website method was adopted; its imports, exports and consumption are not available in that method.",
     age: "age", min: "min",
     missingClosure: "Balance check unavailable",
@@ -18,7 +16,6 @@ const words = {
     zoomIn: "Zoom in", zoomOut: "Zoom out", reset: "Reset map", map: "Georgia geographic reference map",
     position: "Representative location", uncertainty: "uncertainty", period: "Recorded period", speed: "Playback speed",
     failure: "Could not refresh the stored readings.", close: "Close site details", previous: "vs previous 3 min",
-    windUnconfirmed: "Wind reading quality unconfirmed",
     mix: "Generation mix, same source period", keys: "Map: + and − zoom, arrow keys pan, 0 resets.",
     lineData: "Per-block records (contract v1)", persistent: "unchanged value", listed: "listed by GSE, no individual record",
     testOnly: "TEST-ONLY FIXTURE: not real data, never shown in production.", noFlows: "No flow in this direction",
@@ -28,12 +25,10 @@ const words = {
     title: "ქარის გენერაცია", consumption: "მოხმარება", generation: "ჯამური გენერაცია", import: "იმპორტი",
     export: "ექსპორტი", hydro: "ჰიდრო", thermal: "თბო", wind: "ქარი", solar: "მზე",
     expand: "⛶ სრულ ეკრანზე", exit: "⛶ გამოსვლა", latest: "ბოლო პერიოდი", play: "დაკვრა", pause: "პაუზა",
-    historical: "ისტორიული ჩანაწერები", recent: "ბოლო პერიოდი", unconfirmed: "ხარისხი დაუდასტურებელია",
+    historical: "ისტორიული ჩანაწერები", recent: "ბოლო პერიოდი", unconfirmed: "",
     stale: "მოძველებული", unavailable: "მიუწვდომელია", trend: "ქარი · 24 სთ", source: "GSE-ის წყაროს დრო",
-    retrieved: "მიღების დრო", balance: "ეროვნული ბალანსი", closure: "გამოქვეყნებული მაჩვენებლების შეუსაბამობა",
+    retrieved: "მიღების დრო", balance: "ელექტროენერგეტიკული სისტემის ბალანსი", closure: "გამოქვეყნებული მაჩვენებლების შეუსაბამობა",
     closureFormula: "გენერაცია + სახელმწიფოთაშორისი ხაზების წმინდა ნაკადი (ცალკეული ხაზებით) − XML-ის ჯამური მოხმარება",
-    closureNote: "ეს მხოლოდ გამოქვეყნებული საწყისი მაჩვენებლების არითმეტიკული შედარებაა. სისტემის ფიზიკური დისბალანსის დასადგენად ცალკე გაზომვებია საჭირო.",
-    method: "მოხმარება, იმპორტი და ექსპორტი საქართველოს სახელმწიფო ელექტროსისტემის ვებგვერდის მეთოდითაა: მოხმარება = გენერაცია + იმპორტი − ექსპორტი (გამოთვლილია და XML-ის ჯამურ მოხმარებას არ ემთხვევა).",
     legacy: "ეს პერიოდი ვებგვერდის ამ მეთოდის დანერგვამდეა შენახული, ამიტომ მისი იმპორტი, ექსპორტი და მოხმარება ამ მეთოდით მიუწვდომელია.",
     age: "ასაკი", min: "წთ",
     missingClosure: "ბალანსის შემოწმება მიუწვდომელია",
@@ -41,7 +36,7 @@ const words = {
     zoomIn: "გადიდება", zoomOut: "შემცირება", reset: "რუკის აღდგენა", map: "საქართველოს საცნობარო რუკა",
     position: "საორიენტაციო მდებარეობა", uncertainty: "ცდომილება", period: "ჩანაწერის პერიოდი", speed: "დაკვრის სიჩქარე",
     failure: "შენახული მონაცემების განახლება ვერ მოხერხდა.", close: "ადგილის ინფორმაციის დახურვა",
-    previous: "წინა 3-წუთიან პერიოდთან შედარებით", windUnconfirmed: "ქარის მონაცემის ხარისხი დაუდასტურებელია",
+    previous: "წინა 3-წუთიან პერიოდთან შედარებით",
     mix: "გენერაციის სტრუქტურა, იგივე პერიოდი", keys: "რუკის მართვა: + / − - მასშტაბის შეცვლა; ისრები - გადაადგილება; 0 - საწყისი ხედის აღდგენა.",
     lineData: "ბლოკების მონაცემები", persistent: "უცვლელი მნიშვნელობა", listed: "GSE-ის სიაშია, ცალკე ჩანაწერი არ აქვს",
     testOnly: "მხოლოდ ტესტი: ეს რეალური მონაცემები არ არის და საიტზე არ ჩანს.", noFlows: "ამ მიმართულებით ნაკადი არ არის",
@@ -244,14 +239,15 @@ function readings() {
   else if (period && period.time * 1000 < Date.now() - 600000) status = "stale";
   text("mode", t(status));
   el("mode").dataset.status = status;
+  el("mode").hidden = !t(status);  // no visible label for unconfirmed quality (owner decision 21.12.2026)
   text("wind", mw(values.wind));
   el("wind").nextElementSibling.hidden = !Number.isFinite(values.wind);
   const ageMin = period ? Math.max(0, Math.floor((Date.now() / 1000 - period.time) / 60)) : null;
   text("source-time", t("source") + " · " + localTime(period?.label) +
     (ageMin === null || historicalTime !== null ? "" : " · " + t("age") + " " + ageMin + " " + t("min")));
   const windUnconfirmed = Boolean(period && Number.isFinite(values.wind) && !period.wind_confirmed);
-  text("wind-quality", t("windUnconfirmed"));
-  el("wind-quality").hidden = !windUnconfirmed;
+  el("wind-quality").dataset.provisional = String(windUnconfirmed);  // flag kept, no visible text
+  el("wind-quality").hidden = true;
   text("trend-label", t("trend"));
   const comparable = prev && period.time - prev.time === 180 && period.wind_confirmed && prev.wind_confirmed &&
     Number.isFinite(values.wind) && Number.isFinite(prev.values.wind);
@@ -273,9 +269,9 @@ function readings() {
     el("closure").append(amount);
   }
   el("closure").title = hasBalance ? t("closureFormula") : "";
-  text("closure-note", (period?.semantics === "legacy" ? t("legacy") : t("method")) + " " +
-    (hasBalance ? t("closureNote") : ""));
-  el("closure-note").hidden = !period;
+  const legacyNote = period?.semantics === "legacy";
+  text("closure-note", legacyNote ? t("legacy") : "");
+  el("closure-note").hidden = !legacyNote;
   mixbar(values);
   interchange("imports", "import", period);
   interchange("exports", "export", period);

@@ -85,7 +85,6 @@ def test_tournament_table_counts_independent_days():
 def test_english_matches_the_corrected_georgian_facts():
     """Editorial audit 21.11.2026: the factual corrections apply to both languages."""
     en = {k: v["en"] for k, v in T.items()}
-    assert "instantaneous" not in en["wh_energy_note"] and "average power" in en["wh_energy_note"]
     assert "does not publish per-plant" not in en["facts_only"] and "combined generation" in en["facts_only"]
     assert "endorsed" not in en["disclaimer"] and "SCADA" in en["disclaimer"]
     assert "every 15 minutes" not in en["fc_late_note"].replace("about every 15 minutes", "")
