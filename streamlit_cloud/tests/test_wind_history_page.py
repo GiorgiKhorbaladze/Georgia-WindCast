@@ -129,9 +129,10 @@ def test_page_renders_titles_kpis_and_honest_labels(lang):
     assert tr("page_wind_history", lang) in text and tr("wh_subtitle", lang) in text
     assert "68.27" in text and "+40.7%" in text and "79.41" in text  # YTD, YoY, latest complete year
     assert "-2.6%" in text  # like-for-like change at existing farms is shown next to the headline
-    assert tr("wh_energy_note", lang)[:30] in text  # GWh energy, not MW power
     captions = " ".join(c.value for c in at.caption)
-    assert tr("wh_origin_seed", lang) in captions and tr("wh_legend", lang) in captions
+    assert tr("wh_origin_seed", lang) in captions
+    for removed in ("ეს გვერდი აჩვენებს თვიურ", "მკვრივი სვეტი", "ხაზი წყდება", "არასრული წლები", "მეთოდოლოგია:"):
+        assert removed not in text + captions  # owner 21.12.2026: explanatory notes removed
     assert "0%" in text  # verification share: nothing is presented as official yet
     assert len(at.get("download_button")) == 2
     titles = [s.value for s in at.subheader]
@@ -144,7 +145,7 @@ def test_page_reports_official_share_from_archive():
     at = run("en", archive)
     text = page_text(at)
     assert "100%" in text
-    assert tr("wh_origin_archive", "en") in " ".join(c.value for c in at.caption)
+    assert "versioned archive" not in " ".join(c.value for c in at.caption)  # origin note removed
 
 
 def test_page_lists_months_without_data_for_partial_year():
@@ -164,7 +165,7 @@ def test_texts_are_complete_and_follow_house_rules():
     assert len(keys) > 30
     for k in keys:
         assert T[k]["ka"] and T[k]["en"]
-        assert "MW " not in T[k]["en"].replace("(MW)", "") or k == "wh_energy_note"
+        assert "MW " not in T[k]["en"].replace("(MW)", "")
     assert T["page_wind_history"] == {"ka": "ქარის გენერაციის ისტორია", "en": "Wind Generation History"}
     assert T["page_analytics"]["ka"] == "ისტორიული ანალიზი"  # existing page kept
 

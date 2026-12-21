@@ -127,7 +127,6 @@ def main():
     lang = 'ka' if choice == 'ქართული' else 'en'
     page = st.sidebar.radio(tr('nav', lang), PAGES, format_func=lambda p: tr(f'page_{p}', lang))
     st.sidebar.caption(tr('tz_note', lang))
-    st.sidebar.caption(tr('independent', lang))
     author_block(lang)
     ui.inject()
 
@@ -609,7 +608,6 @@ def analytics(lang, data, reader, now):
         st.download_button(tr('download', lang), out.to_csv(index=False), 'windcast_gse_filtered.csv', 'text/csv')
 
     st.subheader(tr('era5_title', lang))
-    ui.note(f"{REANALYSIS.label} · {tr('era5_note', lang)}", ui.tag(tr('model_wind', lang), 'mdl'))
     archive = data['archive']
     if archive:
         c1, c2 = st.columns(2)
@@ -693,7 +691,6 @@ def mw_forecast(lang, data, reader, now):
     st.subheader(tr('mw_title', lang))
     ui.note(tr('mw_disclaimer', lang), ui.tag(tr('estimate', lang), 'est'))
     if not mwmodel.PUBLISH_FORECAST:  # owner-controlled; nothing is computed or shown while suspended
-        st.info(tr('mw_suspended', lang))
         return
     nowt = pd.Timestamp(now)
     rows = combined_history(reader.records(now - timedelta(days=31), now, now), data['history'])

@@ -88,7 +88,8 @@ def test_forecast_page_withholds_the_mw_forecast_by_default(lang):
     durable = [Record(t.to_pydatetime() + shift, "x", float(v), "ACT", NOW, f"h{k}", "p")
                for k, (t, v) in enumerate(df["value_mw"].items())]
     at = run("forecast", lang, durable)
-    assert tr("mw_suspended", lang) in " ".join(i.value for i in at.info)
+    shown = " ".join(i.value for i in at.info) + page_text(at)
+    assert "დროებით შეჩერებულია" not in shown and "is suspended until" not in shown  # notice removed (owner 21.12.2026)
     assert tr("mw_band", lang) not in page_text(at) and "MAE" not in page_text(at)
     assert ("არაოფიციალური" if lang == "ka" else "Unofficial") in page_text(at)
 
