@@ -1,8 +1,8 @@
 {
-  "retrieved": "2026-12-21T00:15:40.698268+00:00",
-  "url": "https://historical-forecast-api.open-meteo.com/v1/forecast?latitude=42.055596,41.895560,42.022423&longitude=43.985914,44.370612,44.047890&hourly=wind_speed_10m,wind_direction_10m,wind_speed_80m,wind_direction_80m,wind_speed_120m,wind_direction_120m,wind_speed_180m,wind_direction_180m&models=icon_global&start_date=2026-11-20&end_date=2026-12-20&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT",
-  "start": "2026-11-20",
-  "end": "2026-12-20",
-  "sha256": "799277ac95f0507964e23458772d58538ce06301e25e587ff5b445c0f5cecff4",
+  "retrieved": "2026-12-22T00:01:05.059844+00:00",
+  "url": "https://historical-forecast-api.open-meteo.com/v1/forecast?latitude=42.055596,41.895560,42.022423&longitude=43.985914,44.370612,44.047890&hourly=wind_speed_10m,wind_direction_10m,wind_speed_80m,wind_direction_80m,wind_speed_120m,wind_direction_120m,wind_speed_180m,wind_direction_180m&models=icon_global&start_date=2026-11-21&end_date=2026-12-21&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT",
+  "start": "2026-11-21",
+  "end": "2026-12-21",
+  "sha256": "c3d5d43e5cb44e539a2e30ffa0c5abc35f6f206f3c50a7a3413f93eb778f9d6f",
   "content_addressed": true
 }
