@@ -1,34 +1,34 @@
 {
- "checked_at": "2026-12-23T09:35:02+00:00",
+ "checked_at": "2026-12-23T10:35:01+00:00",
  "stale_after_h": 18,
  "sources": {
   "gfs": {
-   "last_attempt": "2026-12-23T09:35:02+00:00",
-   "last_result": "unchanged",
+   "last_attempt": "2026-12-23T10:35:01+00:00",
+   "last_result": "stored",
    "consecutive_failures": 0,
-   "last_success": "2026-12-23T09:35:02+00:00",
-   "newest_run": "2026-12-23T00:00:00+00:00",
-   "newest_run_age_h": 9.6,
+   "last_success": "2026-12-23T10:35:01+00:00",
+   "newest_run": "2026-12-23T06:00:00+00:00",
+   "newest_run_age_h": 4.6,
    "stale": false,
    "last_error": "SourceError: http 404 for https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261217/12/atmos/gfs.t12z.pgrb2.0p25.f066.idx"
   },
   "ecmwf": {
-   "last_attempt": "2026-12-23T09:35:02+00:00",
+   "last_attempt": "2026-12-23T10:35:01+00:00",
    "last_result": "unchanged",
    "consecutive_failures": 0,
-   "last_success": "2026-12-23T09:35:02+00:00",
+   "last_success": "2026-12-23T10:35:01+00:00",
    "newest_run": "2026-12-23T00:00:00+00:00",
-   "newest_run_age_h": 9.6,
+   "newest_run_age_h": 10.6,
    "stale": false,
    "last_error": "SourceError: no progress this attempt: gave up after retries (last: 503): https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/20261219/06z/ifs/0p25/oper/20261219060000-0h-oper-fc.grib2 (0 new valid this attempt, 1 cacheable messages kept)"
   },
   "visualcrossing": {
-   "last_attempt": "2026-12-23T09:35:02+00:00",
+   "last_attempt": "2026-12-23T10:35:01+00:00",
    "last_result": "not_reserved",
    "consecutive_failures": 0,
-   "last_success": "2026-12-23T09:35:02+00:00",
+   "last_success": "2026-12-23T10:35:01+00:00",
    "newest_run": "2026-12-23T07:00:00+00:00",
-   "newest_run_age_h": 2.6,
+   "newest_run_age_h": 3.6,
    "stale": false
   }
  },
