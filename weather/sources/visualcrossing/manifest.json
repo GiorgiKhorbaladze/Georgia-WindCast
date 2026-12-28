@@ -524,6 +524,13 @@
    "result": "stored",
    "run_id": "52093539149",
    "reserved_requests": 7
+  },
+  {
+   "started": "2026-12-28T10:31:46+00:00",
+   "reserved": 7,
+   "requests_used": 7,
+   "result": "reserved",
+   "run_id": "52276342710"
   }
  ]
 }
