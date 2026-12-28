@@ -3,8 +3,8 @@
 Sources (no API key, no cost; AWS Open Data mirrors of the official model output):
 
 * ``gfs`` - NOAA GFS 0.25 deg, ``noaa-gfs-bdp-pds`` bucket (``.idx`` byte index per file).
-* ``ecmwf`` - ECMWF IFS open data 0.25 deg (CC BY 4.0), ``ecmwf-forecasts`` bucket (JSON index); fallback
-  to the Google Cloud mirror, then data.ecmwf.int (ECMWF_MIRRORS, owner decision 19.12.2026).
+* ``ecmwf`` - ECMWF IFS open data 0.25 deg (CC BY 4.0), Google Cloud ``ecmwf-open-data`` mirror (JSON index); fallback
+  to the AWS ``ecmwf-forecasts`` bucket, then data.ecmwf.int (ECMWF_MIRRORS, owner 19.12/28.12.2026).
 
 Only the needed GRIB2 messages are downloaded (HTTP Range from the index offsets), decoded with
 ecCodes and read at the grid point nearest to each of forecasting.features.POINTS. The result is
@@ -174,12 +174,16 @@ def parse_gfs_idx(text: str, url: str, step: int, total_size: int | None = None)
 
 
 # --- ECMWF ----------------------------------------------------------------------------------
-ECMWF_BASE = "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"
-# Official distribution points of the SAME ECMWF open-data files (CC BY 4.0), in order of preference
-# (owner decision 19.12.2026, after the AWS bucket answered 503 on every GET for over a day): the AWS
-# bucket, the Google Cloud mirror, then ECMWF's own server, which ECMWF asks heavy users to spare.
-# All three were checked on 19.12.2026 to serve identical paths, byte ranges, ETag and If-Match (412).
-ECMWF_MIRRORS = (ECMWF_BASE, "https://storage.googleapis.com/ecmwf-open-data", "https://data.ecmwf.int/forecasts")
+ECMWF_AWS = "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"
+ECMWF_GCS = "https://storage.googleapis.com/ecmwf-open-data"
+# Official distribution points of the SAME ECMWF open-data files (CC BY 4.0), in order of preference.
+# Owner decisions: 19.12.2026 added the fallbacks after the AWS bucket answered 503 on every GET;
+# 28.12.2026 made the Google Cloud mirror primary, since AWS still answered 503 on most requests nine
+# days later and every run since 26.12 had come from Google. AWS stays second, then ECMWF's own server,
+# which ECMWF asks heavy users to spare. All three were checked on 19.12.2026 to serve identical paths,
+# byte ranges, ETag and If-Match (412). Runs stored earlier keep their recorded URLs.
+ECMWF_BASE = ECMWF_GCS
+ECMWF_MIRRORS = (ECMWF_GCS, ECMWF_AWS, "https://data.ecmwf.int/forecasts")
 _ecmwf_active = [ECMWF_BASE]  # the mirror of the current collect call (set and reset by collect)
 ECMWF_FIELDS = {"msl": "msl", "sp": "sp", "2t": "t2", "2d": "td2", "10u": "u10", "10v": "v10", "100u": "u100",
                 "100v": "v100", "10fg": "gust", "tp": "tp", "tcc": "tcc"}
