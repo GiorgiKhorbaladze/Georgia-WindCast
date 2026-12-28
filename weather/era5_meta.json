@@ -1,6 +1,6 @@
 {
-  "retrieved": "2026-12-27T00:01:01.373566+00:00",
-  "url": "https://archive-api.open-meteo.com/v1/archive?latitude=42.055596,41.895560,42.022423&longitude=43.985914,44.370612,44.047890&hourly=wind_speed_10m,wind_direction_10m,wind_speed_100m,wind_direction_100m&models=era5&start_date=2026-12-16&end_date=2026-12-22&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT",
-  "sha256": "84e6842e64be124b9c5819f01f2d24de78c593ac059fb919dbb2dbf3fe2e1350",
+  "retrieved": "2026-12-28T00:00:46.808941+00:00",
+  "url": "https://archive-api.open-meteo.com/v1/archive?latitude=42.055596,41.895560,42.022423&longitude=43.985914,44.370612,44.047890&hourly=wind_speed_10m,wind_direction_10m,wind_speed_100m,wind_direction_100m&models=era5&start_date=2026-12-17&end_date=2026-12-23&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT",
+  "sha256": "954d0bbde30ca2d9a9d219f03649e40fcc6d56ae58d332c826af074a87475029",
   "content_addressed": true
 }
