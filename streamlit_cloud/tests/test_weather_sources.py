@@ -1370,3 +1370,8 @@ def test_w87_2_second_mirror_unpublished_third_used_primary_progress_kept(tmp_pa
     res = ws.collect(tmp_path, "ecmwf", ws.Http(lambda u, h: (404, b"", {})), RUN, (0,))
     assert calls == list(ws.ECMWF_MIRRORS) and res["mirror"] == ws.ECMWF_MIRRORS[0] and res["error"] == "primary-503"
     assert "unavailable" not in res and len(res["mirror_notes"]) == 3
+
+
+def test_ecmwf_mirror_order_owner_28_12_google_primary():
+    assert ws.ECMWF_MIRRORS == (ws.ECMWF_GCS, ws.ECMWF_AWS, "https://data.ecmwf.int/forecasts")
+    assert ws.ECMWF_BASE == ws.ECMWF_GCS and ws.ecmwf_file(RUN, 0, "index").startswith(ws.ECMWF_GCS + "/")
