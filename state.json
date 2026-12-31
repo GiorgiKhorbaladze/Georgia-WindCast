@@ -1,5 +1,5 @@
 {
-  "last_cutoff": "2026-12-31T18:57:00+00:00",
-  "last_issued_at": "2026-12-31T19:01:29+00:00",
+  "last_cutoff": "2026-12-31T19:00:00+00:00",
+  "last_issued_at": "2026-12-31T19:05:33+00:00",
   "contract": "wind_forecast_ledger/v1"
 }
