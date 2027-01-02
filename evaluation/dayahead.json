@@ -1,5 +1,5 @@
 {
- "generated_at": "2027-01-01T10:13:09+00:00",
+ "generated_at": "2027-01-02T09:27:47+00:00",
  "contract": "day-ahead/1",
  "definition": {
   "issue": "12:00 Asia/Tbilisi (08:00 UTC)",
@@ -21,7 +21,7 @@
  },
  "weather_source": {
   "name": "icon_openmeteo",
-  "multi_point_runs": 140,
+  "multi_point_runs": 142,
   "collector_runs": 17
  },
  "notes": {
@@ -43,7 +43,7 @@
  },
  "kinds": {
   "backtest": {
-   "forecasts": 499,
+   "forecasts": 510,
    "late": 0,
    "cohorts": {
     "gse_models_all_days": {
@@ -55,29 +55,29 @@
       "lightgbm",
       "catboost"
      ],
-     "days": 52,
+     "days": 53,
      "day_counts": {
-      "issued": 54,
-      "eligible_observed": 52,
-      "complete_24h": 52,
+      "issued": 55,
+      "eligible_observed": 53,
+      "complete_24h": 53,
       "partial_below_threshold": 1,
       "partial_eligible": 0,
       "zero_valid_or_pending": 1,
       "min_valid_hours": 20
      },
-     "hours": 1248,
+     "hours": 1272,
      "scores": [
       {
        "model_id": "catboost",
-       "hours": 1248,
-       "independent_days": 52,
-       "mae": 68.97313027211538,
-       "rmse": 90.75868087123928,
-       "bias": -26.18437652259615,
+       "hours": 1272,
+       "independent_days": 53,
+       "mae": 69.30938064080189,
+       "rmse": 90.81712675206357,
+       "bias": -24.05270149740566,
        "low_wind": {
-        "hours": 484,
-        "mae": 42.49329029080579,
-        "bias": 42.22616699989669
+        "hours": 492,
+        "mae": 43.79185271321138,
+        "bias": 43.52907289044716
        },
        "high_generation": {
         "hours": 306,
@@ -86,51 +86,51 @@
         "selection": "actual > 150 MW (observed future; evaluation only)"
        },
        "high_forecast": {
-        "hours": 30,
-        "mae": 77.96808149,
-        "bias": 64.00768095333333,
+        "hours": 31,
+        "mae": 77.32901888709678,
+        "bias": 63.8189538516129,
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 177,
-        "events": 177,
-        "up": 95,
-        "down": 82,
-        "mae": 77.47537582655367,
-        "sign_hit_rate": 0.5706214689265536,
-        "sign_and_half_magnitude_hit_rate": 0.022598870056497175,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.02824858757062147,
-        "up_sign_and_half_magnitude_hit_rate": 0.042105263157894736,
+        "hours": 180,
+        "events": 180,
+        "up": 97,
+        "down": 83,
+        "mae": 76.96435863305555,
+        "sign_hit_rate": 0.5722222222222222,
+        "sign_and_half_magnitude_hit_rate": 0.022222222222222223,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.027777777777777776,
+        "up_sign_and_half_magnitude_hit_rate": 0.041237113402061855,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 88.66088999915253,
+        "magnitude_mae": 88.1066463061111,
         "forecast_ramps": 17,
         "false_positives": 15,
         "false_positive_share": 0.8823529411764706,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 52,
-        "mean_abs_mwh": 1426.6673911346152,
-        "mean_net_mwh": -628.4250365423078,
-        "mean_abs_pct": 97.7354803353908
+        "days_24h": 53,
+        "mean_abs_mwh": 1439.0522629150942,
+        "mean_net_mwh": -577.2648359377359,
+        "mean_abs_pct": 100.39981174910099
        },
-       "skill": 0.13359802997713488,
+       "skill": 0.13896902032177083,
        "skill_90ci": [
-        -0.004985929014220573,
-        0.24754112692035404
+        -0.0031071990696124184,
+        0.2501720130857431
        ]
       },
       {
        "model_id": "lightgbm",
-       "hours": 1248,
-       "independent_days": 52,
-       "mae": 69.29455963149039,
-       "rmse": 91.64130862131759,
-       "bias": -25.606417708493588,
+       "hours": 1272,
+       "independent_days": 53,
+       "mae": 69.31016231328616,
+       "rmse": 91.41509194010814,
+       "bias": -23.810208179795602,
        "low_wind": {
-        "hours": 484,
-        "mae": 41.46699580216942,
-        "bias": 41.34181224783058
+        "hours": 492,
+        "mae": 42.52345346016261,
+        "bias": 42.400305410772354
        },
        "high_generation": {
         "hours": 306,
@@ -145,45 +145,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 177,
-        "events": 177,
-        "up": 95,
-        "down": 82,
-        "mae": 80.4133209220339,
-        "sign_hit_rate": 0.6497175141242938,
-        "sign_and_half_magnitude_hit_rate": 0.02824858757062147,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.03954802259887006,
-        "up_sign_and_half_magnitude_hit_rate": 0.05263157894736842,
+        "hours": 180,
+        "events": 180,
+        "up": 97,
+        "down": 83,
+        "mae": 79.55515180472221,
+        "sign_hit_rate": 0.6444444444444445,
+        "sign_and_half_magnitude_hit_rate": 0.027777777777777776,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.03888888888888889,
+        "up_sign_and_half_magnitude_hit_rate": 0.05154639175257732,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 88.23063689180792,
+        "magnitude_mae": 87.72606408388889,
         "forecast_ramps": 31,
         "false_positives": 28,
         "false_positive_share": 0.9032258064516129,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 52,
-        "mean_abs_mwh": 1439.4082488269232,
-        "mean_net_mwh": -614.5540250038462,
-        "mean_abs_pct": 98.04432154432469
+        "days_24h": 53,
+        "mean_abs_mwh": 1443.763272349057,
+        "mean_net_mwh": -571.4449963150944,
+        "mean_abs_pct": 99.71206464009893
        },
-       "skill": 0.12956041374764105,
+       "skill": 0.1389593095983639,
        "skill_90ci": [
-        -0.005907158811245995,
-        0.2469743889755586
+        -0.002889390661297008,
+        0.26243430384747574
        ]
       },
       {
        "model_id": "xgboost",
-       "hours": 1248,
-       "independent_days": 52,
-       "mae": 70.54777740865384,
-       "rmse": 92.94686970678751,
-       "bias": -25.644354887980764,
+       "hours": 1272,
+       "independent_days": 53,
+       "mae": 70.15301182704403,
+       "rmse": 92.38926739903529,
+       "bias": -24.286464311871068,
        "low_wind": {
-        "hours": 484,
-        "mae": 42.173100123037194,
-        "bias": 41.97905625609504
+        "hours": 492,
+        "mae": 42.75527681646342,
+        "bias": 42.56438813434959
        },
        "high_generation": {
         "hours": 306,
@@ -198,45 +198,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 177,
-        "events": 177,
-        "up": 95,
-        "down": 82,
-        "mae": 80.10892103954802,
-        "sign_hit_rate": 0.6214689265536724,
-        "sign_and_half_magnitude_hit_rate": 0.022598870056497175,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.03954802259887006,
-        "up_sign_and_half_magnitude_hit_rate": 0.042105263157894736,
+        "hours": 180,
+        "events": 180,
+        "up": 97,
+        "down": 83,
+        "mae": 79.20933022916665,
+        "sign_hit_rate": 0.6166666666666667,
+        "sign_and_half_magnitude_hit_rate": 0.022222222222222223,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.03888888888888889,
+        "up_sign_and_half_magnitude_hit_rate": 0.041237113402061855,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 88.7928159878531,
+        "magnitude_mae": 88.25529963944443,
         "forecast_ramps": 26,
         "false_positives": 25,
         "false_positive_share": 0.9615384615384616,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 52,
-        "mean_abs_mwh": 1466.7345872884619,
-        "mean_net_mwh": -615.4645173115384,
-        "mean_abs_pct": 105.73961784637258
+        "days_24h": 53,
+        "mean_abs_mwh": 1460.0371855566043,
+        "mean_net_mwh": -582.8751434849056,
+        "mean_abs_pct": 105.88599657905527
        },
-       "skill": 0.11381819142543537,
+       "skill": 0.12848858347381054,
        "skill_90ci": [
-        -0.016994520267401413,
-        0.23737672329868126
+        -0.01976077941770432,
+        0.24932991615784283
        ]
       },
       {
        "model_id": "ridge",
-       "hours": 1248,
-       "independent_days": 52,
-       "mae": 70.95047111586538,
-       "rmse": 86.8069203395559,
-       "bias": -17.854700320673075,
+       "hours": 1272,
+       "independent_days": 53,
+       "mae": 70.63399351265724,
+       "rmse": 86.40366127831857,
+       "bias": -16.49560865149371,
        "low_wind": {
-        "hours": 484,
-        "mae": 54.98753190320247,
-        "bias": 54.925252743698344
+        "hours": 492,
+        "mae": 55.471771088008126,
+        "bias": 55.41050459776422
        },
        "high_generation": {
         "hours": 306,
@@ -251,45 +251,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 177,
-        "events": 177,
-        "up": 95,
-        "down": 82,
-        "mae": 69.21093279548023,
-        "sign_hit_rate": 0.632768361581921,
+        "hours": 180,
+        "events": 180,
+        "up": 97,
+        "down": 83,
+        "mae": 68.42086743027778,
+        "sign_hit_rate": 0.6388888888888888,
         "sign_and_half_magnitude_hit_rate": 0.0,
         "sign_and_half_magnitude_hit_rate_tol1h": 0.0,
         "up_sign_and_half_magnitude_hit_rate": 0.0,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 88.80302446242938,
+        "magnitude_mae": 88.21547408388889,
         "forecast_ramps": 0,
         "false_positives": 0,
         "false_positive_share": null,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 52,
-        "mean_abs_mwh": 1382.8492227519228,
-        "mean_net_mwh": -428.51280769615374,
-        "mean_abs_pct": 90.51614008946461
+        "days_24h": 53,
+        "mean_abs_mwh": 1381.2907807283018,
+        "mean_net_mwh": -395.89460763584896,
+        "mean_abs_pct": 91.47661035915901
        },
-       "skill": 0.10875977781034474,
+       "skill": 0.12251334421843285,
        "skill_90ci": [
-        -0.031022870768371635,
-        0.23234386087312156
+        -0.031162875740336597,
+        0.23081590306160704
        ]
       },
       {
        "model_id": "climatology",
-       "hours": 1248,
-       "independent_days": 52,
-       "mae": 71.47466676939104,
-       "rmse": 84.68894346870712,
-       "bias": -12.299076282211539,
+       "hours": 1272,
+       "independent_days": 53,
+       "mae": 70.96626618286163,
+       "rmse": 84.18720330862642,
+       "bias": -11.370901576022012,
        "low_wind": {
-        "hours": 484,
-        "mae": 61.003159665185954,
-        "bias": 60.97046431394629
+        "hours": 492,
+        "mae": 61.23123051239837,
+        "bias": 61.19906679288617
        },
        "high_generation": {
         "hours": 306,
@@ -304,45 +304,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 177,
-        "events": 177,
-        "up": 95,
-        "down": 82,
-        "mae": 63.66473421977401,
-        "sign_hit_rate": 0.6045197740112994,
-        "sign_and_half_magnitude_hit_rate": 0.02824858757062147,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.03954802259887006,
-        "up_sign_and_half_magnitude_hit_rate": 0.05263157894736842,
+        "hours": 180,
+        "events": 180,
+        "up": 97,
+        "down": 83,
+        "mae": 63.16422930083334,
+        "sign_hit_rate": 0.6,
+        "sign_and_half_magnitude_hit_rate": 0.027777777777777776,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.03888888888888889,
+        "up_sign_and_half_magnitude_hit_rate": 0.05154639175257732,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 87.27441824774012,
+        "magnitude_mae": 86.8196663061111,
         "forecast_ramps": 2,
         "false_positives": 2,
         "false_positive_share": 1.0,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 52,
-        "mean_abs_mwh": 1362.3544131538463,
-        "mean_net_mwh": -295.177830773077,
-        "mean_abs_pct": 94.80231393509693
+        "days_24h": 53,
+        "mean_abs_mwh": 1353.356412820755,
+        "mean_net_mwh": -272.9016378245284,
+        "mean_abs_pct": 94.66682425221582
        },
-       "skill": 0.10217512455334066,
+       "skill": 0.11838551822862786,
        "skill_90ci": [
-        -0.08687467526838,
-        0.2297361586781835
+        -0.06320015253158237,
+        0.2480498623388679
        ]
       },
       {
        "model_id": "persistence",
-       "hours": 1248,
-       "independent_days": 52,
-       "mae": 79.60869510753204,
-       "rmse": 111.47046172693629,
-       "bias": -16.313087179647436,
+       "hours": 1272,
+       "independent_days": 53,
+       "mae": 80.49580360825472,
+       "rmse": 111.89131496974758,
+       "bias": -13.616133730110061,
        "low_wind": {
-        "hours": 484,
-        "mae": 47.366999045764466,
-        "bias": 46.5354211321281
+        "hours": 492,
+        "mae": 49.304969049390245,
+        "bias": 48.48691272784553
        },
        "high_generation": {
         "hours": 306,
@@ -351,33 +351,33 @@
         "selection": "actual > 150 MW (observed future; evaluation only)"
        },
        "high_forecast": {
-        "hours": 264,
-        "mae": 119.60557777518939,
-        "bias": 112.6325693160985,
+        "hours": 288,
+        "mae": 120.19056676440972,
+        "bias": 113.79864234357638,
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 177,
-        "events": 177,
-        "up": 95,
-        "down": 82,
-        "mae": 100.92411256610168,
+        "hours": 180,
+        "events": 180,
+        "up": 97,
+        "down": 83,
+        "mae": 100.67690087138888,
         "sign_hit_rate": 0.0,
         "sign_and_half_magnitude_hit_rate": 0.0,
         "sign_and_half_magnitude_hit_rate_tol1h": 0.0,
         "up_sign_and_half_magnitude_hit_rate": 0.0,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 91.7371719200565,
+        "magnitude_mae": 91.19562686166667,
         "forecast_ramps": 0,
         "false_positives": 0,
         "false_positive_share": null,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 52,
-        "mean_abs_mwh": 1779.0613677153842,
-        "mean_net_mwh": -391.51409231153855,
-        "mean_abs_pct": 124.3859531972891
+        "days_24h": 53,
+        "mean_abs_mwh": 1802.833996541509,
+        "mean_net_mwh": -326.78720952264155,
+        "mean_abs_pct": 128.7063507178954
        },
        "skill": null,
        "skill_90ci": null
@@ -399,29 +399,29 @@
       "catboost+wx",
       "power_curve+wx"
      ],
-     "days": 35,
+     "days": 36,
      "day_counts": {
-      "issued": 35,
-      "eligible_observed": 35,
-      "complete_24h": 35,
+      "issued": 36,
+      "eligible_observed": 36,
+      "complete_24h": 36,
       "partial_below_threshold": 0,
       "partial_eligible": 0,
       "zero_valid_or_pending": 0,
       "min_valid_hours": 20
      },
-     "hours": 840,
+     "hours": 864,
      "scores": [
       {
        "model_id": "lightgbm+wx",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 28.461684207261904,
-       "rmse": 43.983572733932306,
-       "bias": -8.440440671309524,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 28.188082881712965,
+       "rmse": 43.60717254122089,
+       "bias": -8.315441861574074,
        "low_wind": {
-        "hours": 341,
-        "mae": 9.108087943841642,
-        "bias": 8.854373575513195
+        "hours": 349,
+        "mae": 8.925319476790833,
+        "bias": 8.666423562750715
        },
        "high_generation": {
         "hours": 256,
@@ -436,98 +436,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 53.1714862625,
-        "sign_hit_rate": 0.8076923076923077,
-        "sign_and_half_magnitude_hit_rate": 0.3269230769230769,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.5961538461538461,
-        "up_sign_and_half_magnitude_hit_rate": 0.3275862068965517,
-        "down_sign_and_half_magnitude_hit_rate": 0.32608695652173914,
-        "magnitude_mae": 62.101006825480766,
-        "forecast_ramps": 89,
-        "false_positives": 37,
-        "false_positive_share": 0.4157303370786517,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 52.69407839766356,
+        "sign_hit_rate": 0.8130841121495327,
+        "sign_and_half_magnitude_hit_rate": 0.32710280373831774,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.5981308411214953,
+        "up_sign_and_half_magnitude_hit_rate": 0.31666666666666665,
+        "down_sign_and_half_magnitude_hit_rate": 0.3404255319148936,
+        "magnitude_mae": 61.19448361495327,
+        "forecast_ramps": 92,
+        "false_positives": 38,
+        "false_positive_share": 0.41304347826086957,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 508.42069167142864,
-        "mean_net_mwh": -202.57057611142866,
-        "mean_abs_pct": 39.90031060601703
+        "days_24h": 36,
+        "mean_abs_mwh": 496.9248836944446,
+        "mean_net_mwh": -199.57060467777785,
+        "mean_abs_pct": 38.775024319341625
        },
-       "skill": 0.6760193770534457,
+       "skill": 0.6830201693311418,
        "skill_90ci": [
-        0.5665074334445439,
-        0.7486870467479778
-       ]
-      },
-      {
-       "model_id": "power_curve+wx",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 28.820305575833334,
-       "rmse": 43.22032664432028,
-       "bias": -7.275165076071429,
-       "low_wind": {
-        "hours": 341,
-        "mae": 9.960941543548385,
-        "bias": 9.86434718255132
-       },
-       "high_generation": {
-        "hours": 256,
-        "mae": 44.601171557617185,
-        "bias": -39.20460686347656,
-        "selection": "actual > 150 MW (observed future; evaluation only)"
-       },
-       "high_forecast": {
-        "hours": 194,
-        "mae": 35.25152627603093,
-        "bias": -0.9609561657216492,
-        "selection": "forecast > 150 MW (known at issue; calibration)"
-       },
-       "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 52.91344838846154,
-        "sign_hit_rate": 0.8846153846153846,
-        "sign_and_half_magnitude_hit_rate": 0.34615384615384615,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.4807692307692308,
-        "up_sign_and_half_magnitude_hit_rate": 0.3275862068965517,
-        "down_sign_and_half_magnitude_hit_rate": 0.3695652173913043,
-        "magnitude_mae": 59.24579877740385,
-        "forecast_ramps": 62,
-        "false_positives": 19,
-        "false_positive_share": 0.3064516129032258,
-        "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
-       },
-       "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 534.6782007085715,
-        "mean_net_mwh": -174.60396182571435,
-        "mean_abs_pct": 41.260954757094495
-       },
-       "skill": 0.6719371739924591,
-       "skill_90ci": [
-        0.5826036544667914,
-        0.7463342670957388
+        0.5848551311847661,
+        0.7478448648439403
        ]
       },
       {
        "model_id": "xgboost+wx",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 28.954322885238096,
-       "rmse": 44.598301935442095,
-       "bias": -8.536767933214286,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 28.60767708252315,
+       "rmse": 44.16699746804332,
+       "bias": -8.314565704166668,
        "low_wind": {
-        "hours": 341,
-        "mae": 9.915192849120235,
-        "bias": 9.588284132697947
+        "hours": 349,
+        "mae": 9.72366295157593,
+        "bias": 9.38993588366762
        },
        "high_generation": {
         "hours": 256,
@@ -542,45 +489,98 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 52.234666900961535,
-        "sign_hit_rate": 0.8269230769230769,
-        "sign_and_half_magnitude_hit_rate": 0.33653846153846156,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.5576923076923077,
-        "up_sign_and_half_magnitude_hit_rate": 0.3620689655172414,
-        "down_sign_and_half_magnitude_hit_rate": 0.30434782608695654,
-        "magnitude_mae": 60.92495966778846,
-        "forecast_ramps": 95,
-        "false_positives": 43,
-        "false_positive_share": 0.45263157894736844,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 51.7003558406542,
+        "sign_hit_rate": 0.8317757009345794,
+        "sign_and_half_magnitude_hit_rate": 0.34579439252336447,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.5700934579439252,
+        "up_sign_and_half_magnitude_hit_rate": 0.36666666666666664,
+        "down_sign_and_half_magnitude_hit_rate": 0.3191489361702128,
+        "magnitude_mae": 59.94418544299065,
+        "forecast_ramps": 98,
+        "false_positives": 44,
+        "false_positive_share": 0.4489795918367347,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 518.7268094742858,
-        "mean_net_mwh": -204.88243039714288,
-        "mean_abs_pct": 41.31312265980047
+        "days_24h": 36,
+        "mean_abs_mwh": 504.67605655833336,
+        "mean_net_mwh": -199.54957690000003,
+        "mean_abs_pct": 39.831088927313516
        },
-       "skill": 0.6704116489718598,
+       "skill": 0.6783017605170137,
        "skill_90ci": [
-        0.5881943701884218,
-        0.7550032661865019
+        0.5910106713982266,
+        0.7580083981928263
+       ]
+      },
+      {
+       "model_id": "power_curve+wx",
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 28.735739278240747,
+       "rmse": 43.061756347082024,
+       "bias": -7.142692671759259,
+       "low_wind": {
+        "hours": 349,
+        "mae": 9.797989612893982,
+        "bias": 9.695112961031517
+       },
+       "high_generation": {
+        "hours": 256,
+        "mae": 44.601171557617185,
+        "bias": -39.20460686347656,
+        "selection": "actual > 150 MW (observed future; evaluation only)"
+       },
+       "high_forecast": {
+        "hours": 196,
+        "mae": 35.60519979515306,
+        "bias": -0.2377675196428566,
+        "selection": "forecast > 150 MW (known at issue; calibration)"
+       },
+       "ramps": {
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 52.94678551074767,
+        "sign_hit_rate": 0.8878504672897196,
+        "sign_and_half_magnitude_hit_rate": 0.34579439252336447,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.4766355140186916,
+        "up_sign_and_half_magnitude_hit_rate": 0.31666666666666665,
+        "down_sign_and_half_magnitude_hit_rate": 0.3829787234042553,
+        "magnitude_mae": 58.60984682056075,
+        "forecast_ramps": 65,
+        "false_positives": 20,
+        "false_positive_share": 0.3076923076923077,
+        "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
+       },
+       "energy": {
+        "days_24h": 36,
+        "mean_abs_mwh": 521.496800813889,
+        "mean_net_mwh": -171.4246241222223,
+        "mean_abs_pct": 39.95696413657717
+       },
+       "skill": 0.6768616791434776,
+       "skill_90ci": [
+        0.5930849601286424,
+        0.7444981296748121
        ]
       },
       {
        "model_id": "catboost+wx",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 30.123190350833337,
-       "rmse": 45.269260880889384,
-       "bias": -9.827747218928572,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 29.764575886226854,
+       "rmse": 44.845542889575945,
+       "bias": -9.613722880092594,
        "low_wind": {
-        "hours": 341,
-        "mae": 9.340151006011732,
-        "bias": 9.029919323313784
+        "hours": 349,
+        "mae": 9.169755880229227,
+        "bias": 8.85472241661891
        },
        "high_generation": {
         "hours": 256,
@@ -595,45 +595,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 54.93037529326922,
-        "sign_hit_rate": 0.875,
-        "sign_and_half_magnitude_hit_rate": 0.33653846153846156,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.5192307692307693,
-        "up_sign_and_half_magnitude_hit_rate": 0.3275862068965517,
-        "down_sign_and_half_magnitude_hit_rate": 0.34782608695652173,
-        "magnitude_mae": 60.22074085528846,
-        "forecast_ramps": 68,
-        "false_positives": 27,
-        "false_positive_share": 0.39705882352941174,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 54.65093969859813,
+        "sign_hit_rate": 0.8785046728971962,
+        "sign_and_half_magnitude_hit_rate": 0.3364485981308411,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.514018691588785,
+        "up_sign_and_half_magnitude_hit_rate": 0.31666666666666665,
+        "down_sign_and_half_magnitude_hit_rate": 0.3617021276595745,
+        "magnitude_mae": 59.48086125420561,
+        "forecast_ramps": 71,
+        "false_positives": 28,
+        "false_positive_share": 0.39436619718309857,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 591.6627391714287,
-        "mean_net_mwh": -235.86593325428575,
-        "mean_abs_pct": 42.68401243663119
+        "days_24h": 36,
+        "mean_abs_mwh": 576.6429104305557,
+        "mean_net_mwh": -230.72934912222223,
+        "mean_abs_pct": 41.293028307880974
        },
-       "skill": 0.6571063783881574,
+       "skill": 0.6652922348803161,
        "skill_90ci": [
-        0.5556780362725048,
-        0.7244863913939015
+        0.5692253884183807,
+        0.7393431199040921
        ]
       },
       {
        "model_id": "ridge+wx",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 30.764433356190477,
-       "rmse": 43.7656643935055,
-       "bias": -7.237629599880951,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 30.292329975347222,
+       "rmse": 43.280162473998864,
+       "bias": -7.061360264351852,
        "low_wind": {
-        "hours": 341,
-        "mae": 13.662711871407625,
-        "bias": 13.46212489516129
+        "hours": 349,
+        "mae": 13.405309904584525,
+        "bias": 13.195008949570202
        },
        "high_generation": {
         "hours": 256,
@@ -648,98 +648,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 52.175644866346154,
-        "sign_hit_rate": 0.8461538461538461,
-        "sign_and_half_magnitude_hit_rate": 0.33653846153846156,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.4326923076923077,
-        "up_sign_and_half_magnitude_hit_rate": 0.3448275862068966,
-        "down_sign_and_half_magnitude_hit_rate": 0.32608695652173914,
-        "magnitude_mae": 59.12241442836539,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 51.85096433037384,
+        "sign_hit_rate": 0.8504672897196262,
+        "sign_and_half_magnitude_hit_rate": 0.34579439252336447,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.4392523364485981,
+        "up_sign_and_half_magnitude_hit_rate": 0.35,
+        "down_sign_and_half_magnitude_hit_rate": 0.3404255319148936,
+        "magnitude_mae": 58.29399444672898,
         "forecast_ramps": 54,
         "false_positives": 17,
         "false_positive_share": 0.3148148148148148,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 530.2517628971427,
-        "mean_net_mwh": -173.7031103971429,
-        "mean_abs_pct": 43.57311436673626
+        "days_24h": 36,
+        "mean_abs_mwh": 516.1171696083333,
+        "mean_net_mwh": -169.47264634444446,
+        "mean_abs_pct": 42.03908482311425
        },
-       "skill": 0.6498070806086284,
+       "skill": 0.6593575495558062,
        "skill_90ci": [
-        0.5590035624613057,
-        0.729216096684375
-       ]
-      },
-      {
-       "model_id": "catboost",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 76.53742049130953,
-       "rmse": 96.98964961320884,
-       "bias": -27.33394995702381,
-       "low_wind": {
-        "hours": 341,
-        "mae": 46.21822659838709,
-        "bias": 46.191417857038125
-       },
-       "high_generation": {
-        "hours": 256,
-        "mae": 148.80824850957032,
-        "bias": -148.23831741035156,
-        "selection": "actual > 150 MW (observed future; evaluation only)"
-       },
-       "high_forecast": {
-        "hours": 24,
-        "mae": 56.91277597500001,
-        "bias": 39.46227530416667,
-        "selection": "forecast > 150 MW (known at issue; calibration)"
-       },
-       "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 75.4320325125,
-        "sign_hit_rate": 0.5673076923076923,
-        "sign_and_half_magnitude_hit_rate": 0.019230769230769232,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.028846153846153848,
-        "up_sign_and_half_magnitude_hit_rate": 0.034482758620689655,
-        "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 88.3438548514423,
-        "forecast_ramps": 8,
-        "false_positives": 6,
-        "false_positive_share": 0.75,
-        "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
-       },
-       "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 1626.6102608342858,
-        "mean_net_mwh": -656.0147989685714,
-        "mean_abs_pct": 119.2883824262134
-       },
-       "skill": 0.1287711229973506,
-       "skill_90ci": [
-        -0.034072700624942734,
-        0.2870669975570505
+        0.5724487910264426,
+        0.7239940546563147
        ]
       },
       {
        "model_id": "lightgbm",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 76.6808985147619,
-       "rmse": 97.971064950244,
-       "bias": -26.168277337976193,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 76.49869304953702,
+       "rmse": 97.48859085712925,
+       "bias": -23.508250542129627,
        "low_wind": {
-        "hours": 341,
-        "mae": 45.46415233093842,
-        "bias": 45.42152665469208
+        "hours": 349,
+        "mae": 46.86185982521491,
+        "bias": 46.82021124183381
        },
        "high_generation": {
         "hours": 256,
@@ -754,45 +701,98 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 78.95995374230769,
-        "sign_hit_rate": 0.6346153846153846,
-        "sign_and_half_magnitude_hit_rate": 0.038461538461538464,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.04807692307692308,
-        "up_sign_and_half_magnitude_hit_rate": 0.06896551724137931,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 77.55705337242989,
+        "sign_hit_rate": 0.6261682242990654,
+        "sign_and_half_magnitude_hit_rate": 0.037383177570093455,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.04672897196261682,
+        "up_sign_and_half_magnitude_hit_rate": 0.06666666666666667,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 87.57326350528845,
+        "magnitude_mae": 86.74288046542055,
         "forecast_ramps": 20,
         "false_positives": 17,
         "false_positive_share": 0.85,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 1630.3975294057143,
-        "mean_net_mwh": -628.0386561114286,
-        "mean_abs_pct": 118.28786748706149
+        "days_24h": 36,
+        "mean_abs_mwh": 1631.5038340194444,
+        "mean_net_mwh": -564.1980130111111,
+        "mean_abs_pct": 120.13237356409044
        },
-       "skill": 0.12713790624606014,
+       "skill": 0.13975906516996728,
        "skill_90ci": [
-        -0.0529791583037532,
-        0.2893517424628036
+        -0.05586912898116549,
+        0.28451242467991567
+       ]
+      },
+      {
+       "model_id": "catboost",
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 76.82233658356482,
+       "rmse": 96.9026312209306,
+       "bias": -24.163718018981484,
+       "low_wind": {
+        "hours": 349,
+        "mae": 47.96347938166189,
+        "bias": 47.937285167335254
+       },
+       "high_generation": {
+        "hours": 256,
+        "mae": 148.80824850957032,
+        "bias": -148.23831741035156,
+        "selection": "actual > 150 MW (observed future; evaluation only)"
+       },
+       "high_forecast": {
+        "hours": 25,
+        "mae": 56.962550568000005,
+        "bias": 40.210069924,
+        "selection": "forecast > 150 MW (known at issue; calibration)"
+       },
+       "ramps": {
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 74.62966742009345,
+        "sign_hit_rate": 0.5700934579439252,
+        "sign_and_half_magnitude_hit_rate": 0.018691588785046728,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.028037383177570093,
+        "up_sign_and_half_magnitude_hit_rate": 0.03333333333333333,
+        "down_sign_and_half_magnitude_hit_rate": 0.0,
+        "magnitude_mae": 87.42037111962617,
+        "forecast_ramps": 8,
+        "false_positives": 6,
+        "false_positive_share": 0.75,
+        "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
+       },
+       "energy": {
+        "days_24h": 36,
+        "mean_abs_mwh": 1639.2895756861112,
+        "mean_net_mwh": -579.9292324555556,
+        "mean_abs_pct": 122.63464232565802
+       },
+       "skill": 0.13611963807435035,
+       "skill_90ci": [
+        -0.058660540707631374,
+        0.28956235900145305
        ]
       },
       {
        "model_id": "xgboost",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 78.81339874333332,
-       "rmse": 100.0702763563141,
-       "bias": -26.449321623690473,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 78.0026154888889,
+       "rmse": 99.11469274953126,
+       "bias": -24.427844755092593,
        "low_wind": {
-        "hours": 341,
-        "mae": 46.706204549120244,
-        "bias": 46.670465364369505
+        "hours": 349,
+        "mae": 47.423012852149,
+        "bias": 47.38809290372493
        },
        "high_generation": {
         "hours": 256,
@@ -807,45 +807,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 78.66271754326922,
-        "sign_hit_rate": 0.6153846153846154,
-        "sign_and_half_magnitude_hit_rate": 0.028846153846153848,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.04807692307692308,
-        "up_sign_and_half_magnitude_hit_rate": 0.05172413793103448,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 77.18993496962617,
+        "sign_hit_rate": 0.6074766355140186,
+        "sign_and_half_magnitude_hit_rate": 0.028037383177570093,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.04672897196261682,
+        "up_sign_and_half_magnitude_hit_rate": 0.05,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 87.73237119759617,
+        "magnitude_mae": 86.85787018504672,
         "forecast_ramps": 13,
         "false_positives": 12,
         "false_positive_share": 0.9230769230769231,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 1676.5528608342856,
-        "mean_net_mwh": -634.7837189685713,
-        "mean_abs_pct": 127.05148115340927
+        "days_24h": 36,
+        "mean_abs_mwh": 1660.8645117972221,
+        "mean_net_mwh": -586.2682741222221,
+        "mean_abs_pct": 126.489853133618
        },
-       "skill": 0.10286356086807436,
+       "skill": 0.12284719918158804,
        "skill_90ci": [
-        -0.12226253537602702,
-        0.25796029256727565
+        -0.08579828775984658,
+        0.2664969316155176
        ]
       },
       {
        "model_id": "ridge",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 79.91597303226192,
-       "rmse": 94.24327251659788,
-       "bias": -20.363856504642857,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 79.20100595208334,
+       "rmse": 93.49632537261678,
+       "bias": -18.29327276435185,
        "low_wind": {
-        "hours": 341,
-        "mae": 60.513806713343115,
-        "bias": 60.513806713343115
+        "hours": 349,
+        "mae": 61.06978230200574,
+        "bias": 61.06978230200574
        },
        "high_generation": {
         "hours": 256,
@@ -860,45 +860,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 70.28414466634617,
-        "sign_hit_rate": 0.5865384615384616,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 68.9249726911215,
+        "sign_hit_rate": 0.5981308411214953,
         "sign_and_half_magnitude_hit_rate": 0.0,
         "sign_and_half_magnitude_hit_rate_tol1h": 0.0,
         "up_sign_and_half_magnitude_hit_rate": 0.0,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 89.41767600528846,
+        "magnitude_mae": 88.41204027850466,
         "forecast_ramps": 0,
         "false_positives": 0,
         "false_positive_share": null,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 1644.5397497400002,
-        "mean_net_mwh": -488.73255611142866,
-        "mean_abs_pct": 109.79662829323532
+        "days_24h": 36,
+        "mean_abs_mwh": 1634.9761954555556,
+        "mean_net_mwh": -439.0385463444445,
+        "mean_abs_pct": 110.57660100150915
        },
-       "skill": 0.09031290847622475,
+       "skill": 0.1093710927116095,
        "skill_90ci": [
-        -0.11313570533161839,
-        0.2452701563386024
+        -0.056640232303450236,
+        0.2455644720537965
        ]
       },
       {
        "model_id": "climatology",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 81.89642427488094,
-       "rmse": 92.76378747673179,
-       "bias": -12.674965314166664,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 80.8584523695602,
+       "rmse": 91.87259194292265,
+       "bias": -11.298044523611111,
        "low_wind": {
-        "hours": 341,
-        "mae": 70.68589615615835,
-        "bias": 70.68589615615835
+        "hours": 349,
+        "mae": 70.78546339083094,
+        "bias": 70.78546339083094
        },
        "high_generation": {
         "hours": 256,
@@ -913,45 +913,45 @@
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 66.6231882201923,
-        "sign_hit_rate": 0.49038461538461536,
-        "sign_and_half_magnitude_hit_rate": 0.009615384615384616,
-        "sign_and_half_magnitude_hit_rate_tol1h": 0.028846153846153848,
-        "up_sign_and_half_magnitude_hit_rate": 0.017241379310344827,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 65.69827002009346,
+        "sign_hit_rate": 0.48598130841121495,
+        "sign_and_half_magnitude_hit_rate": 0.009345794392523364,
+        "sign_and_half_magnitude_hit_rate_tol1h": 0.028037383177570093,
+        "up_sign_and_half_magnitude_hit_rate": 0.016666666666666666,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 89.98545196682691,
+        "magnitude_mae": 89.14443840934578,
         "forecast_ramps": 0,
         "false_positives": 0,
         "false_positive_share": null,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 1654.473651742857,
-        "mean_net_mwh": -304.19916754,
-        "mean_abs_pct": 117.57933840093457
+        "days_24h": 36,
+        "mean_abs_mwh": 1633.1121724027776,
+        "mean_net_mwh": -271.15306856666666,
+        "mean_abs_pct": 116.52498317327367
        },
-       "skill": 0.06776934349860197,
+       "skill": 0.09073282323584597,
        "skill_90ci": [
-        -0.18370591568745256,
-        0.22339553809343812
+        -0.14753617392347107,
+        0.24922476615549452
        ]
       },
       {
        "model_id": "persistence",
-       "hours": 840,
-       "independent_days": 35,
-       "mae": 87.84995827345239,
-       "rmse": 121.49201417341634,
-       "bias": -16.133222337976193,
+       "hours": 864,
+       "independent_days": 36,
+       "mae": 88.92705514490741,
+       "rmse": 121.79429728039008,
+       "bias": -12.167703782870369,
        "low_wind": {
-        "hours": 341,
-        "mae": 51.916020858211134,
-        "bias": 51.21062078958944
+        "hours": 349,
+        "mae": 54.54378322865329,
+        "bias": 53.85455278911175
        },
        "high_generation": {
         "hours": 256,
@@ -960,33 +960,33 @@
         "selection": "actual > 150 MW (observed future; evaluation only)"
        },
        "high_forecast": {
-        "hours": 240,
-        "mae": 120.03892888333333,
-        "bias": 112.36861957833334,
+        "hours": 264,
+        "mae": 120.63770313446969,
+        "bias": 113.66469467537877,
         "selection": "forecast > 150 MW (known at issue; calibration)"
        },
        "ramps": {
-        "hours": 104,
-        "events": 104,
-        "up": 58,
-        "down": 46,
-        "mae": 109.3441868221154,
+        "hours": 107,
+        "events": 107,
+        "up": 60,
+        "down": 47,
+        "mae": 108.6922398331776,
         "sign_hit_rate": 0.0,
         "sign_and_half_magnitude_hit_rate": 0.0,
         "sign_and_half_magnitude_hit_rate_tol1h": 0.0,
         "up_sign_and_half_magnitude_hit_rate": 0.0,
         "down_sign_and_half_magnitude_hit_rate": 0.0,
-        "magnitude_mae": 90.97848369759615,
+        "magnitude_mae": 90.08874495140185,
         "forecast_ramps": 0,
         "false_positives": 0,
         "false_positive_share": null,
         "definition": "actual |3 h change| >= 50 MW inside the delivery day; sign = direction only; sign_and_half_magnitude = same sign and >= 50% of the actual change; tol1h = within +-1 h; false positive = forecast |3 h change| >= 50 MW without a same-sign actual event within +-1 h"
        },
        "energy": {
-        "days_24h": 35,
-        "mean_abs_mwh": 1990.7549954257145,
-        "mean_net_mwh": -387.1973361114286,
-        "mean_abs_pct": 150.5668884723357
+        "days_24h": 36,
+        "mean_abs_mwh": 2019.8732093166666,
+        "mean_net_mwh": -292.0248907888889,
+        "mean_abs_pct": 156.3178425682771
        },
        "skill": null,
        "skill_90ci": null
@@ -997,12 +997,12 @@
    },
    "status": "experimental",
    "selected_days": {
-    "criterion": "daily MAE of lightgbm+wx (lowest cohort MAE); days with 24 valid GSE hours, all of lightgbm+wx, power_curve+wx, xgboost+wx issued, actual daily mean >= 10 MW",
-    "eligible_days": 26,
+    "criterion": "daily MAE of lightgbm+wx (lowest cohort MAE); days with 24 valid GSE hours, all of lightgbm+wx, xgboost+wx, power_curve+wx issued, actual daily mean >= 10 MW",
+    "eligible_days": 27,
     "excluded_low_generation_days": 9,
     "days": {
      "best": "2026-12-06",
-     "typical": "2026-12-01",
+     "typical": "2026-12-30",
      "worst": "2026-11-25"
     }
    },
@@ -1764,6 +1764,20 @@
      "actual_mean_mw": 189.4658705916667
     },
     {
+     "model_id": "catboost",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 86.7943998125,
+     "bias": 86.7943998125,
+     "forecast_mwh": 3076.7173000000003,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": 2083.0655955,
+     "abs_energy_mwh": 2083.0655955,
+     "energy_pct": 209.63739971121842,
+     "actual_mean_mw": 41.40215435416667
+    },
+    {
      "model_id": "catboost+wx",
      "target_date": "2026-11-24",
      "valid_hours": 24,
@@ -2252,6 +2266,20 @@
      "abs_energy_mwh": 743.9588942000005,
      "energy_pct": -16.360881863066666,
      "actual_mean_mw": 189.4658705916667
+    },
+    {
+     "model_id": "catboost+wx",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 17.213069625,
+     "bias": -2.1228710208333346,
+     "forecast_mwh": 942.7028,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": -50.948904500000026,
+     "abs_energy_mwh": 50.948904500000026,
+     "energy_pct": -5.127440960375268,
+     "actual_mean_mw": 41.40215435416667
     },
     {
      "model_id": "climatology",
@@ -3010,6 +3038,20 @@
      "actual_mean_mw": 189.4658705916667
     },
     {
+     "model_id": "climatology",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 44.52943568333333,
+     "bias": 36.89418314583333,
+     "forecast_mwh": 1879.1120999999998,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": 885.4603954999998,
+     "abs_energy_mwh": 885.4603954999998,
+     "energy_pct": 89.11174725409025,
+     "actual_mean_mw": 41.40215435416667
+    },
+    {
      "model_id": "lightgbm",
      "target_date": "2026-11-05",
      "valid_hours": 24,
@@ -3766,6 +3808,20 @@
      "actual_mean_mw": 189.4658705916667
     },
     {
+     "model_id": "lightgbm",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 70.12150176666667,
+     "bias": 69.5926873125,
+     "forecast_mwh": 2663.8762,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": 1670.2244955,
+     "abs_energy_mwh": 1670.2244955,
+     "energy_pct": 168.0895315668429,
+     "actual_mean_mw": 41.40215435416667
+    },
+    {
      "model_id": "lightgbm+wx",
      "target_date": "2026-11-24",
      "valid_hours": 24,
@@ -4254,6 +4310,20 @@
      "abs_energy_mwh": 444.569994200001,
      "energy_pct": -9.776826665661288,
      "actual_mean_mw": 189.4658705916667
+    },
+    {
+     "model_id": "lightgbm+wx",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 18.6120364875,
+     "bias": -3.9404835208333346,
+     "forecast_mwh": 899.0801,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": -94.57160450000003,
+     "abs_energy_mwh": 94.57160450000003,
+     "energy_pct": -9.517580865781127,
+     "actual_mean_mw": 41.40215435416667
     },
     {
      "model_id": "persistence",
@@ -5012,6 +5082,20 @@
      "actual_mean_mw": 189.4658705916667
     },
     {
+     "model_id": "persistence",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 126.62544564583334,
+     "bias": 126.62544564583334,
+     "forecast_mwh": 4032.6624,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": 3039.0106955,
+     "abs_energy_mwh": 3039.0106955,
+     "energy_pct": 305.84264906275314,
+     "actual_mean_mw": 41.40215435416667
+    },
+    {
      "model_id": "power_curve+wx",
      "target_date": "2026-11-24",
      "valid_hours": 24,
@@ -5500,6 +5584,20 @@
      "abs_energy_mwh": 192.95670579999933,
      "energy_pct": 4.243435884552527,
      "actual_mean_mw": 189.4658705916667
+    },
+    {
+     "model_id": "power_curve+wx",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 25.775918862500003,
+     "bias": -2.5061585208333335,
+     "forecast_mwh": 933.5038999999999,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": -60.14780450000012,
+     "abs_energy_mwh": 60.14780450000012,
+     "energy_pct": -6.053208003126826,
+     "actual_mean_mw": 41.40215435416667
     },
     {
      "model_id": "ridge",
@@ -6258,6 +6356,20 @@
      "actual_mean_mw": 189.4658705916667
     },
     {
+     "model_id": "ridge",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 54.17715814583334,
+     "bias": 54.17715814583334,
+     "forecast_mwh": 2293.9035000000003,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": 1300.2517955000003,
+     "abs_energy_mwh": 1300.2517955000003,
+     "energy_pct": 130.8558914166287,
+     "actual_mean_mw": 41.40215435416667
+    },
+    {
      "model_id": "ridge+wx",
      "target_date": "2026-11-24",
      "valid_hours": 24,
@@ -6746,6 +6858,20 @@
      "abs_energy_mwh": 1088.3902942000004,
      "energy_pct": -23.93549584948905,
      "actual_mean_mw": 189.4658705916667
+    },
+    {
+     "model_id": "ridge+wx",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 13.768711645833333,
+     "bias": -0.8919335208333342,
+     "forecast_mwh": 972.2453,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": -21.406404500000008,
+     "abs_energy_mwh": 21.406404500000008,
+     "energy_pct": -2.154316688941986,
+     "actual_mean_mw": 41.40215435416667
     },
     {
      "model_id": "xgboost",
@@ -7504,6 +7630,20 @@
      "actual_mean_mw": 189.4658705916667
     },
     {
+     "model_id": "xgboost",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 49.62520158333333,
+     "bias": 46.32384564583333,
+     "forecast_mwh": 2105.424,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": 1111.7722955,
+     "abs_energy_mwh": 1111.7722955,
+     "energy_pct": 111.88752461904521,
+     "actual_mean_mw": 41.40215435416667
+    },
+    {
      "model_id": "xgboost+wx",
      "target_date": "2026-11-24",
      "valid_hours": 24,
@@ -7992,6 +8132,20 @@
      "abs_energy_mwh": 513.7629942000003,
      "energy_pct": -11.2984947411112,
      "actual_mean_mw": 189.4658705916667
+    },
+    {
+     "model_id": "xgboost+wx",
+     "target_date": "2027-01-01",
+     "valid_hours": 24,
+     "invalid_hours": 0,
+     "mae": 16.4750739875,
+     "bias": -0.5374876875000005,
+     "forecast_mwh": 980.752,
+     "actual_mwh": 993.6517045,
+     "net_energy_mwh": -12.899704500000098,
+     "abs_energy_mwh": 12.899704500000098,
+     "energy_pct": -1.2982118826527005,
+     "actual_mean_mw": 41.40215435416667
     }
    ]
   },
